@@ -705,9 +705,9 @@ interface IStorageItem : IInspectable
 [uuid(8BBCE529-D49C-39E9-9560-E47DDE96B7C8)]
 interface IGamepadStatics : IInspectable
 {
-    HRESULT add_GamepadAdded(void* value, [out, retval] EventRegistrationToken* result);
+    HRESULT add_GamepadAdded(EventHandlerGamepad* value, [out, retval] EventRegistrationToken* result);
     HRESULT remove_GamepadAdded(EventRegistrationToken token);
-    HRESULT add_GamepadRemoved(void* value, [out, retval] EventRegistrationToken* result);
+    HRESULT add_GamepadRemoved(EventHandlerGamepad* value, [out, retval] EventRegistrationToken* result);
     HRESULT remove_GamepadRemoved(EventRegistrationToken token);
     [propget] HRESULT Gamepads([out, retval] IVectorViewGamepad** result);
 }
@@ -794,4 +794,11 @@ interface EventHandlerBackRequestedEventArgs : IUnknown
 interface TypedEventHandlerDisplayInformationObject : IUnknown
 {
     HRESULT Invoke(IDisplayInformation* sender, IInspectable* args);
+}
+
+// Windows.Foundation.EventHandler`1<Windows.Gaming.Input.Gamepad>: pinterface({9de1c535-6ae1-11e0-84e1-18a905bcc53f};rc(Windows.Gaming.Input.Gamepad;{bc7bb43c-0a69-3903-9e9d-a50f86a45de5}))
+[uuid(8A7639EE-624A-501A-BB53-562D1EC11B52)]
+interface EventHandlerGamepad : IUnknown
+{
+    HRESULT Invoke(IInspectable* sender, IGamepad* args);
 }

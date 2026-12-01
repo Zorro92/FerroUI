@@ -143,7 +143,7 @@ fn every_parameterized_instance_has_the_identifier_of_its_signature() {
         checked += 1;
     }
     // Every instance the host declares.
-    assert_eq!(10, checked);
+    assert_eq!(11, checked);
 }
 
 #[test]
@@ -249,5 +249,14 @@ fn the_slots_of_the_methods_the_host_calls() {
     );
     assert_eq!(12 * slot, offset_of!(IApplicationDataVtbl, LocalFolder));
     assert_eq!(12 * slot, offset_of!(IStorageItemVtbl, Path));
+    assert_eq!(6 * slot, offset_of!(IKeyEventArgsVtbl, VirtualKey));
+    assert_eq!(7 * slot, offset_of!(IKeyEventArgsVtbl, KeyStatus));
+    assert_eq!(6 * slot, offset_of!(ICoreWindowEventArgsVtbl, Handled));
+    assert_eq!(7 * slot, offset_of!(ICoreWindowEventArgsVtbl, SetHandled));
+    assert_eq!(6 * slot, offset_of!(IGamepadStaticsVtbl, add_GamepadAdded));
+    assert_eq!(7 * slot, offset_of!(IGamepadStaticsVtbl, remove_GamepadAdded));
+    assert_eq!(8 * slot, offset_of!(IGamepadStaticsVtbl, add_GamepadRemoved));
+    assert_eq!(9 * slot, offset_of!(IGamepadStaticsVtbl, remove_GamepadRemoved));
+    assert_eq!(10 * slot, offset_of!(IGamepadStaticsVtbl, Gamepads));
     assert_eq!(8 * slot, offset_of!(IGamepadVtbl, GetCurrentReading));
 }

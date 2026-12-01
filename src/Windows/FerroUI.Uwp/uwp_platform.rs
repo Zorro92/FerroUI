@@ -190,6 +190,7 @@ mod imp {
         exit_code: Cell<i32>,
         startup: HandlerList<dyn Fn(&ControlledApplicationLifetimeStartupEventArgs)>,
         exit: HandlerList<dyn Fn(&ControlledApplicationLifetimeExitEventArgs)>,
+        active_changed: HandlerList<dyn Fn(bool)>,
     }
 
     impl UwpLifetime {
@@ -205,6 +206,7 @@ mod imp {
                 exit_code: Cell::new(0),
                 startup: HandlerList::new(),
                 exit: HandlerList::new(),
+                active_changed: HandlerList::new(),
             })
         }
 
@@ -263,6 +265,17 @@ mod imp {
             top_level
         }
 
+        /// Whether the window is visible and the application is not suspended.
+        pub fn is_active(&self) -> bool {
+            self.rendering.get()
+        }
+
+        /// Subscribes to changes in [`is_active`](Self::is_active) (window
+        /// visibility and suspension/resumption).
+        pub fn active_changed(&self, handler: Rc<dyn Fn(bool)>) -> Rc<dyn IDisposable> {
+            self.subscribe(|this| &this.active_changed, handler)
+        }
+
         /// Starts or stops the rendering of the top-level: stopped while the
         /// window is hidden and while the application is suspended.
         pub(crate) fn set_rendering(&self, rendering: bool) {
@@ -283,6 +296,9 @@ mod imp {
             } else {
                 "rendering stops"
             });
+            for (_, handler) in self.active_changed.snapshot().iter() {
+                handler(rendering);
+            }
         }
 
         /// The window has the size `size` in effective pixels.
