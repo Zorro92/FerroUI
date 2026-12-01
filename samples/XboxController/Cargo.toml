@@ -1,0 +1,43 @@
+[package]
+name = "xbox-controller"
+description = "The Xbox proof of concept: a controller diagram, a grid of nine buttons and the memory of the application, as a UWP application on the host ferroui-uwp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+build = "build.rs"
+
+[lib]
+path = "lib.rs"
+doctest = false
+
+[[bin]]
+name = "xbox-controller"
+path = "main.rs"
+test = false
+
+# The view (`lib.rs`) is plain framework code and is checked and tested on every host; the
+# executable (`main.rs`) is the UWP application, Windows only (docs/porting/uwp-xbox.md). It is
+# packaged by .github/workflows/xbox-uwp.yml with `AppxManifest.xml`.
+[dependencies]
+ferroui-base = { workspace = true }
+ferroui-controls = { workspace = true }
+ferroui-view = { workspace = true }
+ferroui-themes-winui = { workspace = true }
+ferroui-markup-xaml = { workspace = true }
+
+# The application (`main.rs`): the host with ANGLE, the renderer, the text shaping and the font.
+[target.'cfg(windows)'.dependencies]
+ferroui-uwp = { workspace = true, features = ["angle"] }
+ferroui-skia = { workspace = true }
+ferroui-harfbuzz = { workspace = true }
+ferroui-fonts-inter = { workspace = true }
+
+[dev-dependencies]
+ferroui-base = { workspace = true, features = ["testing"] }
+ferroui-controls = { workspace = true, features = ["testing"] }
+
+[build-dependencies]
+ferroui-build = { workspace = true }
