@@ -1,0 +1,58 @@
+[package]
+name = "ferroui-uwp"
+description = "FerroUI as a UWP application on CoreWindow: the view of CoreApplication, a dispatcher on CoreDispatcher and a DXGI swap chain of the window drawn through ANGLE (the Xbox proof of concept)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+# Not published while it is a proof of concept (docs/porting/uwp-xbox.md); nothing else of the
+# workspace depends on it.
+publish = false
+# The build script generates the bindings of the interfaces of the Windows Runtime from the
+# interface definition file of the crate (`build.rs`).
+build = "build.rs"
+
+[lib]
+path = "lib.rs"
+
+[features]
+# ANGLE is built in by default: the host draws through the platform graphics of ANGLE on
+# Direct3D 11 and has no other renderer (docs/porting/uwp-xbox.md, section 2). Building with it
+# needs what the feature `angle` of ferroui-win32 needs (the MSVC C++ tools and libclang) on a
+# Windows target; on other targets it adds nothing. `--no-default-features` checks the crate for a
+# Windows target on any host.
+default = ["angle"]
+angle = ["ferroui-win32/angle"]
+
+[dependencies]
+ferroui-base.workspace = true
+ferroui-controls.workspace = true
+# The swap chain surface and the top-level of a host, the platform graphics of ANGLE, the DXGI
+# bindings, the key tables, the panic guard of the callbacks and the string handles of the Windows
+# Runtime. Win32Platform itself is not initialised.
+ferroui-win32.workspace = true
+# The COM runtime of the bindings the build script generates.
+ferroui-microcom.workspace = true
+
+# The functions of the system the host calls: declarations only, linked through `windows-link`,
+# so the crate is checked for a Windows target on any host.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Threading",
+] }
+
+[build-dependencies]
+# The port's MicroCom generator: the standard library alone.
+microcom-codegen.workspace = true
+
+# The group of the crate in the table of the README (docs/release.md).
+[package.metadata.release]
+group = "platforms"

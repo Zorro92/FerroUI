@@ -3331,6 +3331,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferroui-uwp"
+version = "0.6.0"
+dependencies = [
+ "ferroui-base",
+ "ferroui-controls",
+ "ferroui-microcom",
+ "ferroui-win32",
+ "microcom-codegen",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "ferroui-vello"
 version = "0.7.0-preview.1"
 dependencies = [
@@ -8456,6 +8468,22 @@ checksum = "32e45ad4206f6d2479085147f02bc2ef834ac85886624a23575ae137c8aa8156"
 dependencies = [
  "libc",
  "rustix",
+]
+
+[[package]]
+name = "xbox-controller"
+version = "0.6.0"
+dependencies = [
+ "ferroui-base",
+ "ferroui-build",
+ "ferroui-controls",
+ "ferroui-fonts-inter",
+ "ferroui-harfbuzz",
+ "ferroui-markup-xaml",
+ "ferroui-skia",
+ "ferroui-themes-winui",
+ "ferroui-uwp",
+ "ferroui-view",
 ]
 
 [[package]]

@@ -155,6 +155,9 @@ members = [
     "src/FerroUI.Vulkan",
     "src/Linux/FerroUI.LinuxFramebuffer",
     "src/Windows/FerroUI.WinUI",
+    # The UWP host on CoreWindow and its Xbox sample (docs/porting/uwp-xbox.md).
+    "src/Windows/FerroUI.Uwp",
+    "samples/XboxController",
     "src/FerroUI.Fonts.Inter",
     "src/FerroUI.Fonts.Web.Core",
     "src/FerroUI.Fonts.Web",
@@ -434,6 +437,7 @@ ferroui = { version = "=0.7.0-preview.1", path = "src/FerroUI" }
 ferroui-vulkan = { version = "=0.7.0-preview.1", path = "src/FerroUI.Vulkan" }
 ferroui-linuxframebuffer = { version = "=0.7.0-preview.1", path = "src/Linux/FerroUI.LinuxFramebuffer" }
 ferroui-winui = { version = "=0.7.0-preview.1", path = "src/Windows/FerroUI.WinUI" }
+ferroui-uwp = { version = "=0.7.0-preview.1", path = "src/Windows/FerroUI.Uwp", default-features = false }
 ferroui-fonts-inter = { version = "=0.7.0-preview.1", path = "src/FerroUI.Fonts.Inter" }
 ferroui-fonts-web-core = { version = "=0.7.0-preview.1", path = "src/FerroUI.Fonts.Web.Core" }
 ferroui-fonts-web = { version = "=0.7.0-preview.1", path = "src/FerroUI.Fonts.Web" }
