@@ -11,14 +11,31 @@
 //! does not see.
 //!
 //! The system calls a delegate through its own frames, which a panic must
-//! not cross: a closure runs under the guard of the Windows backend
-//! (`ferroui_win32::wnd_proc_guard`), which keeps the panic until the loop
-//! of the dispatcher has returned from the system
-//! (`uwp_dispatcher_impl.rs`).
+//! not cross. On the UI thread the Windows backend's guard holds the
+//! panic until the dispatcher loop returns from the system. On other
+//! threads there is no loop to raise it again, so a panic ends the process.
 
 use super::*;
+use crate::framework_view::is_ui_thread;
+use crate::process_end::{end_process, FAILURE_EXIT_CODE};
+use crate::uwp_log;
 use ferroui_microcom::{make_com_with, ComPtr, HResult, InterfaceEntry};
 use ferroui_win32::wnd_proc_guard::guard;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
+fn guard_callback(what: &str, callback: impl FnOnce()) {
+    if is_ui_thread() {
+        guard((), callback);
+    } else {
+        match catch_unwind(AssertUnwindSafe(callback)) {
+            Ok(()) => {}
+            Err(_payload) => {
+                uwp_log::error(&format!("{what} panicked off the UI thread: the application ends"));
+                end_process(FAILURE_EXIT_CODE);
+            }
+        }
+    }
+}
 
 macro_rules! delegate {
     ($(#[$doc:meta])* $name:ident, $interface:ident, $implementation:ident, ($($arg:ident : $ty:ty),*)) => {
@@ -28,7 +45,7 @@ macro_rules! delegate {
 
             impl<F: Fn($($ty),*) + Send + Sync + 'static> $implementation for Handler<F> {
                 fn invoke(&self, $($arg: $ty),*) -> Result<(), HResult> {
-                    guard((), || (self.0)($($arg),*));
+                    guard_callback(stringify!($interface), || (self.0)($($arg),*));
                     Ok(())
                 }
             }
@@ -112,7 +129,7 @@ pub(crate) fn dispatched_handler(
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take();
             if let Some(work) = work {
-                guard((), work);
+                guard_callback("CoreDispatcher.RunAsync", work);
             }
             Ok(())
         }

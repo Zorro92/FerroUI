@@ -115,28 +115,30 @@ mod imp {
     /// the caller frees.
     ///
     /// # Safety
-    /// `iid_count` must be the out parameter of the count of the call:
-    /// valid for a write.
+    /// Non-null output pointers must be valid for writes.
     pub(crate) unsafe fn iids(
-        interfaces: &[ferroui_microcom::Guid],
+        interfaces: &[Guid],
         iid_count: *mut u32,
-    ) -> Result<*mut ferroui_microcom::Guid, HResult> {
+        iids: *mut *mut Guid,
+    ) -> Result<(), HResult> {
         use windows_sys::Win32::System::Com::CoTaskMemAlloc;
+        if iid_count.is_null() || iids.is_null() {
+            return Err(HResult::POINTER);
+        }
         let size = std::mem::size_of_val(interfaces);
         // SAFETY: an allocation of the size of the identifiers.
-        let memory = unsafe { CoTaskMemAlloc(size.max(1)) }.cast::<ferroui_microcom::Guid>();
+        let memory = unsafe { CoTaskMemAlloc(size.max(1)) }.cast::<Guid>();
         if memory.is_null() {
             return Err(HResult(0x8007_000E)); // E_OUTOFMEMORY
         }
-        // SAFETY: the block has room for every identifier; the count is
-        // valid for a write by the contract of this function.
+        // SAFETY: the block has room for every identifier and the output
+        // pointers are valid for writes by the contract of this function.
         unsafe {
-            for (index, interface) in interfaces.iter().enumerate() {
-                memory.add(index).write(*interface);
-            }
+            std::ptr::copy_nonoverlapping(interfaces.as_ptr(), memory, interfaces.len());
             iid_count.write(interfaces.len() as u32);
+            iids.write(memory);
         }
-        Ok(memory)
+        Ok(())
     }
 
     /// What an object of the host answers to

@@ -100,7 +100,7 @@ MANIFEST="$(unzip -p "$MSIX" AppxManifest.xml 2>/dev/null || true)"
 IDENTITY_PATTERN='<Identity[[:space:]][^>]*>'
 IDENTITY=""
 [[ "$MANIFEST" =~ $IDENTITY_PATTERN ]] && IDENTITY="${BASH_REMATCH[0]}"
-PACKAGE_NAME="FerroUI.XboxController"
+PACKAGE_NAME=""
 NAME_PATTERN="[[:space:]]Name=[\"']([A-Za-z0-9.-]+)[\"']"
 [[ "$IDENTITY" =~ $NAME_PATTERN ]] && PACKAGE_NAME="${BASH_REMATCH[1]}"
 if [[ "$PACKAGE_NAME" != FerroUI.XboxController ]]; then

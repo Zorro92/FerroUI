@@ -28,15 +28,38 @@
 
 #[cfg(windows)]
 pub use imp::run_app;
+#[cfg(windows)]
+pub(crate) use imp::is_ui_thread;
+
+/// Completes a suspension deferral even if the work is dropped or unwinds.
+#[cfg(any(windows, test))]
+struct SuspensionDeferral<F: FnOnce()>(Option<F>);
+
+#[cfg(any(windows, test))]
+impl<F: FnOnce()> SuspensionDeferral<F> {
+    fn complete(&mut self) {
+        if let Some(complete) = self.0.take() {
+            complete();
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+impl<F: FnOnce()> Drop for SuspensionDeferral<F> {
+    fn drop(&mut self) {
+        self.complete();
+    }
+}
 
 #[cfg(windows)]
 mod imp {
+    use super::SuspensionDeferral;
     use crate::app_data;
     use crate::core_window_surface::{self, WindowMetrics};
     use crate::interop::delegates::*;
     use crate::interop::win_rt::{borrowed_string, factory, flag, to_abi, AgileComPtr};
     use crate::interop::*;
-    use crate::process_end::end_process;
+    use crate::process_end::{end_process, FAILURE_EXIT_CODE};
     use crate::uwp_input;
     use crate::uwp_log;
     use crate::uwp_platform::{initialize_platform, UwpLifetime};
@@ -46,14 +69,14 @@ mod imp {
         IApplicationLifetime, IControlledApplicationLifetime,
     };
     use ferroui_controls::{AppBuilder, Application};
-    use ferroui_microcom::{make_com_with, ComPtr, HResult, InterfaceEntry};
+    use ferroui_microcom::{make_com_with, ComPtr, HResult, Interface, InterfaceEntry};
     use ferroui_win32::open_gl::angle::SwapChainGlSurface;
-    use ferroui_win32::wnd_proc_guard::guard;
     use ferroui_win32::SwapChainTopLevelImpl;
     use std::cell::{Cell, RefCell};
     use std::panic::{catch_unwind, AssertUnwindSafe};
     use std::rc::Rc;
     use std::sync::{Arc, OnceLock};
+    use std::thread::{self, ThreadId};
 
     // The function of `main` that starts the Windows Runtime on its thread, from the API set of
     // the Windows Runtime (the certification kit rejects it imported from combase.dll).
@@ -67,10 +90,6 @@ mod imp {
     }
     const RO_INIT_MULTITHREADED: i32 = 1;
 
-    /// The exit code of a run that ended in a panic or a failure of the
-    /// host.
-    const FAILURE_EXIT_CODE: i32 = 101;
-
     /// The function of the application that configures its builder (the
     /// application type, the renderer, the text shaping, the options),
     /// called on the thread of the view. A plain function, so that the main
@@ -80,6 +99,13 @@ mod imp {
     /// The dispatcher of the window, for a callback the system raises on
     /// another thread (it posts its work to the UI thread).
     static UI_DISPATCHER: OnceLock<AgileComPtr<ICoreDispatcher>> = OnceLock::new();
+
+    /// Only this thread has a dispatcher loop that can re-raise a pending panic.
+    static UI_THREAD: OnceLock<ThreadId> = OnceLock::new();
+
+    pub(crate) fn is_ui_thread() -> bool {
+        UI_THREAD.get() == Some(&thread::current().id())
+    }
 
     /// The state of the view, on the thread of the view.
     struct Host {
@@ -92,6 +118,7 @@ mod imp {
         application: RefCell<Option<Ref<Application>>>,
         visible: Cell<bool>,
         suspended: Cell<bool>,
+        subscriptions: RefCell<Vec<Box<dyn FnOnce()>>>,
     }
 
     ferroui_base::ferro_thread_local! {
@@ -110,11 +137,13 @@ mod imp {
             Ok(result) => {
                 if let Err(error) = &result {
                     uwp_log::error(&format!("{what} failed: {error}"));
+                    with_host(|host| host.unsubscribe_events());
                 }
                 result
             }
             Err(_) => {
                 uwp_log::error(&format!("{what} panicked: the application ends"));
+                with_host(|host| host.unsubscribe_events());
                 end_process(FAILURE_EXIT_CODE)
             }
         }
@@ -199,6 +228,7 @@ mod imp {
         ) -> Result<(), HResult> {
             fatal_guard("IFrameworkView.Initialize", || {
                 uwp_log::info("IFrameworkView.Initialize");
+                let _ = UI_THREAD.set(thread::current().id());
                 let host = Rc::new(Host {
                     window: RefCell::new(None),
                     dispatcher: RefCell::new(None),
@@ -209,33 +239,59 @@ mod imp {
                     application: RefCell::new(None),
                     visible: Cell::new(true),
                     suspended: Cell::new(false),
+                    subscriptions: RefCell::new(Vec::new()),
                 });
-                HOST.with(|slot| *slot.borrow_mut() = Some(host));
+                HOST.with(|slot| *slot.borrow_mut() = Some(host.clone()));
 
                 if let Some(view) = application_view {
                     // A view must activate its window, or the splash screen
                     // stays.
-                    view.add_activated(Some(&activated_handler(|_, _| {
-                        with_host(|host| host.activate_window("Activated"));
-                    })))?;
+                    host.track_subscription(
+                        "CoreApplicationView.Activated",
+                        view,
+                        view.add_activated(Some(&activated_handler(|_, _| {
+                            with_host(|host| {
+                                host.activate_window("Activated");
+                                host.refresh_visibility();
+                                host.update_rendering();
+                            });
+                        })))?,
+                        ICoreApplicationView::remove_activated,
+                    );
                 }
 
                 let application =
                     factory::<ICoreApplication>("Windows.ApplicationModel.Core.CoreApplication")?;
-                application
-                    .add_suspending(Some(&suspending_handler(|_, args| on_suspending(args))))?;
-                application.add_resuming(Some(&object_handler(|_, _| {
-                    run_on_ui_thread("Resuming", || {
-                        with_host(|host| host.resume());
-                    });
-                })))?;
-                if let Ok(exit) = application.cast::<ICoreApplicationExit>() {
-                    exit.add_exiting(Some(&object_handler(|_, _| {
-                        run_on_ui_thread("Exiting", || {
-                            uwp_log::info("CoreApplication.Exiting");
-                            with_host(|host| host.shut_down(0));
+                host.track_subscription(
+                    "CoreApplication.Suspending",
+                    &*application,
+                    application.add_suspending(Some(&suspending_handler(|_, args| {
+                        on_suspending(args);
+                    })))?,
+                    ICoreApplication::remove_suspending,
+                );
+                host.track_subscription(
+                    "CoreApplication.Resuming",
+                    &*application,
+                    application.add_resuming(Some(&object_handler(|_, _| {
+                        run_on_ui_thread("Resuming", || {
+                            with_host(|host| host.resume());
                         });
-                    })))?;
+                    })))?,
+                    ICoreApplication::remove_resuming,
+                );
+                if let Ok(exit) = application.cast::<ICoreApplicationExit>() {
+                    host.track_subscription(
+                        "CoreApplication.Exiting",
+                        &*exit,
+                        exit.add_exiting(Some(&object_handler(|_, _| {
+                            run_on_ui_thread("Exiting", || {
+                                uwp_log::info("CoreApplication.Exiting");
+                                with_host(|host| host.shut_down(0));
+                            });
+                        })))?,
+                        ICoreApplicationExit::remove_exiting,
+                    );
                 }
                 Ok(())
             })
@@ -267,9 +323,13 @@ mod imp {
         }
 
         fn uninitialize(&self) -> Result<(), HResult> {
-            // Not reached: `Run` ends the process.
-            uwp_log::info("IFrameworkView.Uninitialize");
-            Ok(())
+            // `Run` normally ends the process. Clean up here if the system
+            // uninitializes the view before entering Run.
+            fatal_guard("IFrameworkView.Uninitialize", || {
+                uwp_log::info("IFrameworkView.Uninitialize");
+                with_host(|host| host.unsubscribe_events());
+                Ok(())
+            })
         }
     }
 
@@ -277,7 +337,7 @@ mod imp {
     /// posted to the dispatcher of the window when the system raised the
     /// event on another thread.
     fn run_on_ui_thread(what: &'static str, work: impl FnOnce() + Send + 'static) {
-        if with_host(|_| ()).is_some() {
+        if is_ui_thread() {
             work();
             return;
         }
@@ -303,17 +363,42 @@ mod imp {
         // SAFETY: a deferral of a suspension is agile (it may be completed
         // on any thread).
         let deferral = deferral.map(|deferral| unsafe { AgileComPtr::new(deferral) });
-        run_on_ui_thread("Suspending", move || {
-            with_host(|host| host.suspend());
-            if let Some(deferral) = deferral {
+        let mut deferral = SuspensionDeferral(deferral.map(|deferral| {
+            move || {
                 if let Err(error) = deferral.get().complete() {
                     uwp_log::warn(&format!("SuspendingDeferral.Complete failed: {error}"));
                 }
             }
+        }));
+        run_on_ui_thread("Suspending", move || {
+            with_host(|host| host.suspend());
+            deferral.complete();
         });
     }
 
     impl Host {
+        fn track_subscription<T: Interface>(
+            &self,
+            event: &'static str,
+            source: &T,
+            token: EventRegistrationToken,
+            remove: fn(&T, EventRegistrationToken) -> Result<(), HResult>,
+        ) {
+            let source = ComPtr::from_ref(source);
+            self.subscriptions.borrow_mut().push(Box::new(move || {
+                if let Err(error) = remove(&source, token) {
+                    uwp_log::warn(&format!("Unsubscribing {event} failed: {error}"));
+                }
+            }));
+        }
+
+        fn unsubscribe_events(&self) {
+            let subscriptions = std::mem::take(&mut *self.subscriptions.borrow_mut());
+            for unsubscribe in subscriptions.into_iter().rev() {
+                unsubscribe();
+            }
+        }
+
         fn window(&self) -> Option<ComPtr<ICoreWindow>> {
             self.window.borrow().clone()
         }
@@ -330,6 +415,12 @@ mod imp {
                         uwp_log::warn(&format!("CoreWindow.Activate ({why}) failed: {error}"))
                     }
                 }
+            }
+        }
+
+        fn refresh_visibility(&self) {
+            if let Some(visible) = self.window().and_then(|window| window.visible().ok()) {
+                self.visible.set(visible != 0);
             }
         }
 
@@ -418,31 +509,60 @@ mod imp {
                 "the window is {} x {} effective pixels at the scale {scale}: {pixel_width} x {pixel_height} pixels",
                 bounds.width, bounds.height
             ));
-            self.visible.set(flag(window.visible()));
+            self.track_subscription(
+                "CoreWindow.SizeChanged",
+                &*window,
+                window.add_size_changed(Some(&size_changed_handler(|_, args| {
+                    let size = args.and_then(|args| args.size().ok());
+                    with_host(|host| host.on_size_changed(size));
+                })))?,
+                ICoreWindow::remove_size_changed,
+            );
+            self.track_subscription(
+                "CoreWindow.VisibilityChanged",
+                &*window,
+                window.add_visibility_changed(Some(&visibility_changed_handler(|_, args| {
+                    let visible = args.map(|args| flag(args.visible()));
+                    with_host(|host| host.on_visibility_changed(visible.unwrap_or(true)));
+                })))?,
+                ICoreWindow::remove_visibility_changed,
+            );
+            self.track_subscription(
+                "CoreWindow.Closed",
+                &*window,
+                window.add_closed(Some(&window_closed_handler(|_, _| {
+                    uwp_log::info("CoreWindow.Closed");
+                    with_host(|host| host.shut_down(0));
+                })))?,
+                ICoreWindow::remove_closed,
+            );
+            self.track_subscription(
+                "CoreWindow.KeyDown",
+                &*window,
+                window.add_key_down(Some(&key_event_handler(|_, args| {
+                    uwp_input::log_key(true, args)
+                })))?,
+                ICoreWindow::remove_key_down,
+            );
+            self.track_subscription(
+                "CoreWindow.KeyUp",
+                &*window,
+                window.add_key_up(Some(&key_event_handler(|_, args| {
+                    uwp_input::log_key(false, args)
+                })))?,
+                ICoreWindow::remove_key_up,
+            );
 
-            window.add_size_changed(Some(&size_changed_handler(|_, args| {
-                let size = args.and_then(|args| args.size().ok());
-                with_host(|host| host.on_size_changed(size));
-            })))?;
-            window.add_visibility_changed(Some(&visibility_changed_handler(|_, args| {
-                let visible = args.map(|args| flag(args.visible()));
-                with_host(|host| host.on_visibility_changed(visible.unwrap_or(true)));
-            })))?;
-            window.add_closed(Some(&window_closed_handler(|_, _| {
-                uwp_log::info("CoreWindow.Closed");
-                with_host(|host| host.shut_down(0));
-            })))?;
-            window.add_key_down(Some(&key_event_handler(|_, args| {
-                uwp_input::log_key(true, args)
-            })))?;
-            window.add_key_up(Some(&key_event_handler(|_, args| {
-                uwp_input::log_key(false, args)
-            })))?;
-
-            if let Some(display) = self.display_information.borrow().as_ref() {
-                display.add_dpi_changed(Some(&dpi_changed_handler(|_, _| {
-                    with_host(|host| host.on_dpi_changed());
-                })))?;
+            let display = self.display_information.borrow().clone();
+            if let Some(display) = display {
+                self.track_subscription(
+                    "DisplayInformation.DpiChanged",
+                    &*display,
+                    display.add_dpi_changed(Some(&dpi_changed_handler(|_, _| {
+                        with_host(|host| host.on_dpi_changed());
+                    })))?,
+                    IDisplayInformation::remove_dpi_changed,
+                );
             }
 
             // B raises BackRequested on an Xbox: handled, so that the system
@@ -454,12 +574,17 @@ mod imp {
             .and_then(|statics| statics.get_for_current_view()?.ok_or(HResult::POINTER))
             {
                 Ok(navigation) => {
-                    navigation.add_back_requested(Some(&back_requested_handler(|_, args| {
-                        if let Some(args) = args {
-                            let _ = args.set_handled(to_abi(true));
-                        }
-                        uwp_log::info("BackRequested: handled");
-                    })))?;
+                    self.track_subscription(
+                        "SystemNavigationManager.BackRequested",
+                        &*navigation,
+                        navigation.add_back_requested(Some(&back_requested_handler(|_, args| {
+                            if let Some(args) = args {
+                                let _ = args.set_handled(to_abi(true));
+                            }
+                            uwp_log::info("BackRequested: handled");
+                        })))?,
+                        ISystemNavigationManager::remove_back_requested,
+                    );
                 }
                 Err(error) => uwp_log::warn(&format!(
                     "SystemNavigationManager.GetForCurrentView failed: {error}"
@@ -504,8 +629,10 @@ mod imp {
         fn run(self: &Rc<Self>) -> i32 {
             uwp_log::info("IFrameworkView.Run");
             self.activate_window("Run");
+            self.refresh_visibility();
             let Some(lifetime) = self.lifetime() else {
                 uwp_log::error("Run without Load");
+                self.unsubscribe_events();
                 return FAILURE_EXIT_CODE;
             };
             self.update_rendering();
@@ -529,10 +656,10 @@ mod imp {
                 "the loop of the dispatcher has ended (exit code {code})"
             ));
 
-            // Teardown: the top-level stops and lets go of its render
-            // target, then the swap chain is released while the window
-            // still exists.
+            // Unsubscribe before stopping the top-level and releasing its
+            // render target and swap chain while the window still exists.
             let teardown = catch_unwind(AssertUnwindSafe(|| {
+                self.unsubscribe_events();
                 lifetime.tear_down();
                 if let Some(surface) = self.surface.borrow_mut().take() {
                     surface.dispose_swap_chain();
@@ -548,7 +675,7 @@ mod imp {
         fn update_rendering(&self) {
             let rendering = self.visible.get() && !self.suspended.get();
             if let Some(lifetime) = self.lifetime() {
-                guard((), || lifetime.set_rendering(rendering));
+                lifetime.set_rendering(rendering);
             }
         }
 
@@ -613,5 +740,45 @@ mod imp {
                 lifetime.shutdown(code);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SuspensionDeferral;
+    use std::cell::Cell;
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    #[test]
+    fn an_explicitly_completed_deferral_is_completed_once() {
+        let completed = Cell::new(0);
+        {
+            let mut deferral = SuspensionDeferral(Some(|| completed.set(completed.get() + 1)));
+            deferral.complete();
+            deferral.complete();
+            assert_eq!(1, completed.get());
+        }
+        assert_eq!(1, completed.get());
+    }
+
+    #[test]
+    fn dropping_undispatched_work_completes_the_deferral() {
+        let completed = Cell::new(false);
+        let deferral = SuspensionDeferral(Some(|| completed.set(true)));
+        let work = move || drop(deferral);
+        drop(work);
+        assert!(completed.get());
+    }
+
+    #[test]
+    fn a_panic_while_suspending_completes_the_deferral() {
+        let completed = Cell::new(false);
+        let deferral = SuspensionDeferral(Some(|| completed.set(true)));
+        let result = catch_unwind(AssertUnwindSafe(move || {
+            let _deferral = deferral;
+            panic!("suspension failed");
+        }));
+        assert!(result.is_err());
+        assert!(completed.get());
     }
 }

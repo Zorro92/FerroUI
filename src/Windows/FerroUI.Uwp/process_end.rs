@@ -22,6 +22,10 @@
 #[cfg(windows)]
 pub use imp::end_process;
 
+/// The exit code of a run that ended in a panic or a failure of the host.
+#[cfg(windows)]
+pub(crate) const FAILURE_EXIT_CODE: i32 = 101;
+
 #[cfg(windows)]
 mod imp {
     use crate::uwp_log;
