@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs the Xbox sample (samples/XboxController) on an Xbox in Developer Mode through Windows Device
+# Installs a FerroUI sample on an Xbox in Developer Mode through Windows Device
 # Portal, then launches it (docs/porting/uwp-xbox.md, section 5). Adapted from the deploy script of a
 # sister project.
 #
@@ -12,16 +12,33 @@
 # Portal authentication is turned on in Dev Home. The downloaded builds are kept in FERROUI_BUILD_CACHE
 # (by default a folder of the temporary directory), the newest three.
 #
-# It only installs and launches this sample's package. It never uninstalls a package: an older build of
+# Use --app controller (default), --app catalog or --app catalog-game before the optional folder.
+# It only installs and launches the selected sample's package. It never uninstalls a package: an older build of
 # the sample is replaced by the install, as every build has a higher version.
 set -euo pipefail
+
+APP=controller
+if [[ "${1:-}" == --app ]]; then
+  APP="${2:-}"
+  [[ -n "$APP" ]] || { echo "Usage: $0 [--app controller|catalog|catalog-game] [package-dir]" >&2; exit 2; }
+  shift 2
+fi
+case "$APP" in
+  controller) ARTIFACT=xbox-controller-msix; EXPECTED_NAME=FerroUI.XboxController ;;
+  catalog) ARTIFACT=control-catalog-xbox-msix; EXPECTED_NAME=FerroUI.ControlCatalog ;;
+  catalog-game) ARTIFACT=control-catalog-xbox-game-msix; EXPECTED_NAME=FerroUI.ControlCatalog.Game ;;
+  *) echo "Unknown app '$APP'. Choose controller, catalog or catalog-game." >&2; exit 2 ;;
+esac
+if (( $# > 1 )) || [[ "${1:-}" == -* ]]; then
+  echo "Usage: $0 [--app controller|catalog|catalog-game] [package-dir]" >&2
+  exit 2
+fi
 
 HOST="${XBOX_HOST:?Set XBOX_HOST to the address of the Xbox (shown in Dev Home)}"
 BASE="https://$HOST:11443"
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 WORKFLOW="xbox-uwp.yml"
 BRANCH="xbox-uwp"
-ARTIFACT="xbox-controller-msix"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -82,6 +99,7 @@ if [[ -z "$DIR" ]]; then
     fi
   fi
   CACHE="${FERROUI_BUILD_CACHE:-${TMPDIR:-/tmp}/ferroui-xbox-uwp}"
+  if [[ "$APP" != controller ]]; then CACHE="$CACHE/$APP"; fi
   DIR="$CACHE/build-$RUN_ID"
   if [[ ! -d "$DIR" ]]; then
     echo "Downloading the build of the run $RUN_ID..."
@@ -95,7 +113,7 @@ MSIX="$(find "$DIR" -name '*.msix' | head -n1)"
 CER="$(find "$DIR" -name '*.cer' | head -n1)"
 [[ -n "$MSIX" ]] || { echo "No .msix found in $DIR" >&2; exit 1; }
 
-# The identity of the package from its manifest: this sample's name, and the version to wait for.
+# Read the identity and version from the manifest before contacting Device Portal.
 MANIFEST="$(unzip -p "$MSIX" AppxManifest.xml 2>/dev/null || true)"
 IDENTITY_PATTERN='<Identity[[:space:]][^>]*>'
 IDENTITY=""
@@ -103,8 +121,8 @@ IDENTITY=""
 PACKAGE_NAME=""
 NAME_PATTERN="[[:space:]]Name=[\"']([A-Za-z0-9.-]+)[\"']"
 [[ "$IDENTITY" =~ $NAME_PATTERN ]] && PACKAGE_NAME="${BASH_REMATCH[1]}"
-if [[ "$PACKAGE_NAME" != FerroUI.XboxController ]]; then
-  echo "The package is '$PACKAGE_NAME', not the Xbox sample: not installing it." >&2
+if [[ "$PACKAGE_NAME" != "$EXPECTED_NAME" ]]; then
+  echo "Selected $EXPECTED_NAME but found package identity '$PACKAGE_NAME'. Install cancelled." >&2
   exit 1
 fi
 EXPECTED_VERSION=""

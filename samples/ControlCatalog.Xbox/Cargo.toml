@@ -1,0 +1,22 @@
+[package]
+name = "control-catalog-xbox"
+description = "The UWP entry point of the ControlCatalog sample of FerroUI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "control-catalog-xbox"
+path = "main.rs"
+
+[target.'cfg(windows)'.dependencies]
+control-catalog = { path = "../ControlCatalog" }
+ferroui-base.workspace = true
+ferroui-controls.workspace = true
+ferroui-fonts-inter.workspace = true
+ferroui-harfbuzz.workspace = true
+ferroui-skia = { workspace = true, features = ["media3d"] }
+ferroui-uwp = { workspace = true, features = ["angle"] }

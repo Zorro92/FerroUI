@@ -7,13 +7,23 @@ pub fn mebibytes(bytes: u64) -> u64 {
     bytes / (1024 * 1024)
 }
 
+/// Suggested GPU resource cache size in bytes, one sixteenth of the current
+/// application memory limit. A zero or unavailable limit leaves the choice to
+/// the renderer. Applications can supply their own renderer options instead.
+pub fn suggested_gpu_cache_bytes(limit: Option<u64>) -> Option<i64> {
+    limit
+        .filter(|&bytes| bytes > 0)
+        .map(|bytes| (bytes / 16) as i64)
+}
+
 #[cfg(windows)]
 pub(crate) use imp::local_folder;
 #[cfg(windows)]
-pub use imp::{app_memory_usage, app_memory_usage_limit};
+pub use imp::{app_memory_usage, app_memory_usage_limit, log_app_memory};
 
 #[cfg(windows)]
 mod imp {
+    use super::mebibytes;
     use crate::interop::win_rt::{factory, take_string};
     use crate::interop::{
         IApplicationDataStatics, IInspectable, IMemoryManagerStatics, IStorageItem,
@@ -26,8 +36,7 @@ mod imp {
     }
 
     /// `MemoryManager.AppMemoryUsage`: the bytes of memory the application
-    /// uses, as the system counts them against its limit (the 1024 MiB of
-    /// an application on an Xbox, the GPU's memory included).
+    /// uses, as the system counts them against its limit.
     pub fn app_memory_usage() -> Option<u64> {
         memory_manager()?.app_memory_usage().ok()
     }
@@ -35,6 +44,28 @@ mod imp {
     /// `MemoryManager.AppMemoryUsageLimit`.
     pub fn app_memory_usage_limit() -> Option<u64> {
         memory_manager()?.app_memory_usage_limit().ok()
+    }
+
+    /// Writes a single usage and limit sample to the host's log.
+    pub fn log_app_memory(activity: &str) {
+        let sample = memory_manager();
+        let usage = sample
+            .as_ref()
+            .and_then(|manager| manager.app_memory_usage().ok());
+        let limit = sample
+            .as_ref()
+            .and_then(|manager| manager.app_memory_usage_limit().ok());
+        let display = |bytes: Option<u64>| {
+            bytes.map_or_else(
+                || "unavailable".to_owned(),
+                |bytes| format!("{} MiB", mebibytes(bytes)),
+            )
+        };
+        crate::uwp_log::info(&format!(
+            "memory [{activity}]: usage {}, limit {}",
+            display(usage),
+            display(limit)
+        ));
     }
 
     fn path_of(folder: Option<ComPtr<IInspectable>>) -> Option<PathBuf> {
@@ -61,6 +92,14 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gpu_cache_follows_the_reported_limit() {
+        assert_eq!(None, suggested_gpu_cache_bytes(None));
+        assert_eq!(None, suggested_gpu_cache_bytes(Some(0)));
+        assert_eq!(Some(64 << 20), suggested_gpu_cache_bytes(Some(1 << 30)));
+        assert_eq!(Some(320 << 20), suggested_gpu_cache_bytes(Some(5 << 30)));
+    }
 
     #[test]
     fn mebibytes_round_down() {

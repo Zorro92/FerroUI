@@ -45,22 +45,21 @@ mod app {
         pub(super) use compiled_markup::THEME_PARTS_FERROUI_THEMES_WINUI_WINUITHEME as THEME_PARTS;
     }
 
-    /// The GPU resource cache of Skia: 96 MiB of the 1024 MiB an application has on the console,
-    /// CPU and GPU together (docs/porting/uwp-xbox.md, section 6).
-    const SKIA_GPU_CACHE_BYTES: i64 = 96 * 1024 * 1024;
-
     /// How often the memory of the application is read for the status line.
     const MEMORY_INTERVAL: Duration = Duration::from_secs(1);
 
     /// The builder of the application, which the host completes on the thread of the view.
     pub(crate) fn create_app_builder() -> AppBuilder {
+        let mut skia = SkiaOptions::default();
+        if let Some(bytes) =
+            ferroui_uwp::suggested_gpu_cache_bytes(ferroui_uwp::app_memory_usage_limit())
+        {
+            skia.max_gpu_resource_size_bytes = Some(bytes);
+        }
         AppBuilder::configure::<App>()
             .use_skia()
             .use_harfbuzz()
-            .with(Rc::new(SkiaOptions {
-                max_gpu_resource_size_bytes: Some(SKIA_GPU_CACHE_BYTES),
-                ..Default::default()
-            }))
+            .with(Rc::new(skia))
             // Inter is built in: the theme asks for Segoe UI and falls back to the default family
             // where the system has no such font.
             .with_inter_font()

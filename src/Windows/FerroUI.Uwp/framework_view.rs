@@ -180,6 +180,7 @@ mod imp {
                 uwp_log::no_file();
             }
         }
+        app_data::log_app_memory("startup");
         let _ = CREATE_APP_BUILDER.set(create_app_builder);
 
         let result = (|| -> Result<(), HResult> {

@@ -40,9 +40,9 @@ mod uwp_input;
 mod uwp_log;
 mod uwp_platform;
 
-pub use app_data::mebibytes;
+pub use app_data::{mebibytes, suggested_gpu_cache_bytes};
 #[cfg(windows)]
-pub use app_data::{app_memory_usage, app_memory_usage_limit};
+pub use app_data::{app_memory_usage, app_memory_usage_limit, log_app_memory};
 #[cfg(windows)]
 pub use framework_view::run_app;
 #[cfg(windows)]

@@ -612,6 +612,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "control-catalog-xbox"
+version = "0.6.0"
+dependencies = [
+ "control-catalog",
+ "ferroui-base",
+ "ferroui-controls",
+ "ferroui-fonts-inter",
+ "ferroui-harfbuzz",
+ "ferroui-skia",
+ "ferroui-uwp",
+]
+
+[[package]]
 name = "control-gallery-winui"
 version = "0.7.0-preview.1"
 dependencies = [

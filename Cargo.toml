@@ -258,6 +258,7 @@ members = [
     "samples/ControlCatalog.Desktop",
     "samples/ControlCatalog.iOS",
     "samples/ControlCatalog.Browser",
+    "samples/ControlCatalog.Xbox",
     "samples/SampleBuild",
     "samples/SampleSupport",
     "samples/SampleTesting",
