@@ -1,8 +1,8 @@
 name: Xbox UWP
 
-# The Xbox proof of concept (docs/porting/uwp-xbox.md): the sample samples/XboxController on the
-# UWP host src/Windows/FerroUI.Uwp, built for x86_64-pc-windows-msvc with the static C runtime,
-# packaged as a signed MSIX for an Xbox Series X|S in Developer Mode. The console run is done by
+# The controller sample and ControlCatalog on the UWP host (docs/porting/uwp-xbox.md),
+# built for x86_64-pc-windows-msvc with the static C runtime and packaged as signed MSIX
+# files for Xbox Series X|S in Developer Mode. The console run is done by
 # hand with scripts/uwp/console/deploy-xbox.sh; this workflow only builds, packages and inspects.
 
 on:
@@ -29,7 +29,7 @@ env:
 
 jobs:
   package:
-    name: Build, package and inspect the Xbox sample
+    name: Build, package and inspect the Xbox samples
     runs-on: windows-latest
     # The first run compiles Skia from source (no published binary has the static C runtime, see
     # "Skia with the static C runtime" below): about an hour on the runner. Later runs take the
@@ -51,7 +51,6 @@ jobs:
       # into a path before the compilers see it.
       _CL_: -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
       CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
-      SAMPLE: xbox-controller
     defaults:
       run:
         shell: bash
@@ -93,23 +92,12 @@ jobs:
           fi
           clang --version || true
 
-      - name: Build the sample (release, static C runtime)
+      - name: Build the samples (release, static C runtime)
         timeout-minutes: 180
-        run: |
-          start=$(date +%s)
-          if [ -f samples/XboxController/Cargo.toml ]; then
-            cargo build --locked --release --target "$TARGET" -p "$SAMPLE"
-          else
-            # Before the sample exists: the parts that take long (Skia from source, mozangle).
-            cargo build --locked --release --target "$TARGET" -p ferroui-skia -p ferroui-win32
-          fi
-          echo "::notice::built in $(( $(date +%s) - start )) s"
+        run: cargo build --locked --release --target "$TARGET" -p xbox-controller -p control-catalog-xbox
 
-      # The host and the sample are free of warnings for the target they are made for (their own
-      # code: `--no-deps` leaves the crates they use alone).
-      - name: Clippy of the host and the sample (warnings are errors)
-        if: ${{ hashFiles('samples/XboxController/Cargo.toml') != '' }}
-        run: cargo clippy --locked --release --no-deps --target "$TARGET" -p ferroui-uwp -p "$SAMPLE" -- -D warnings
+      - name: Clippy of the host and samples (warnings are errors)
+        run: cargo clippy --locked --release --no-deps --target "$TARGET" -p ferroui-uwp -p xbox-controller -p control-catalog-xbox -- -D warnings
 
       - name: Keep the Skia archive for the next runs
         id: skia-archive
@@ -134,81 +122,133 @@ jobs:
           path: .skia-cache
           key: skia-static-${{ runner.os }}-${{ hashFiles('external/rust-skia-bindings/Cargo.toml', 'external/rust-skia-bindings/.cargo_vcs_info.json') }}-${{ github.run_id }}
 
-      # The package: the executable, the manifest of the sample with the version of this run
-      # (0.1.<run>.<attempt - 1>: every build installs over the last one) and logos made by a script,
-      # packed with makeappx and signed with a throwaway certificate whose subject is the Publisher of
-      # the manifest (scripts/uwp/console/deploy-xbox.sh installs the certificate with the package).
-      - name: Package and sign the MSIX
+      - name: Package and sign the MSIX files
         id: package
-        if: ${{ hashFiles('samples/XboxController/Cargo.toml') != '' }}
         shell: pwsh
         run: |
-          $root = Join-Path $env:RUNNER_TEMP 'package'
-          New-Item -ItemType Directory -Force $root, out | Out-Null
-          Copy-Item "target/$env:TARGET/release/$env:SAMPLE.exe" $root
-          python scripts/uwp/make-logos.py (Join-Path $root 'Assets')
-          if ($LASTEXITCODE -ne 0) { throw 'the logos were not made' }
-          [xml]$manifest = Get-Content samples/XboxController/AppxManifest.xml
-          $version = "0.1.${{ github.run_number }}.$([int]'${{ github.run_attempt }}' - 1)"
-          $manifest.Package.Identity.Version = $version
-          $manifest.Save((Join-Path $root 'AppxManifest.xml'))
-          "Package identity: $($manifest.Package.Identity.Name), $($manifest.Package.Identity.Publisher), version $version"
-
           $sdk = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Directory |
             Where-Object { $_.Name -match '^10\.' -and (Test-Path (Join-Path $_.FullName 'x64\makeappx.exe')) } |
             Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
           if (-not $sdk) { throw 'makeappx.exe of the Windows SDK was not found' }
           "Windows SDK tools: $($sdk.Name)"
-          $msix = "out\FerroUI.XboxController_$($version)_x64.msix"
-          & (Join-Path $sdk.FullName 'x64\makeappx.exe') pack /d $root /p $msix /o
-          if ($LASTEXITCODE -ne 0) { throw 'makeappx pack failed' }
+          $version = "0.1.${{ github.run_number }}.$([int]'${{ github.run_attempt }}' - 1)"
+          $packages = @(
+            @{ Slug = 'xbox-controller'; Sample = 'XboxController'; Exe = 'xbox-controller'; Logos = 'controller' },
+            @{ Slug = 'control-catalog-xbox'; Sample = 'ControlCatalog.Xbox'; Exe = 'control-catalog-xbox'; Logos = 'catalog' },
+            @{ Slug = 'control-catalog-xbox-game'; Sample = 'ControlCatalog.Xbox'; Exe = 'control-catalog-xbox'; Logos = 'catalog'; Game = $true }
+          )
+          foreach ($package in $packages) {
+            $root = Join-Path $env:RUNNER_TEMP $package.Slug
+            $out = Join-Path out $package.Slug
+            New-Item -ItemType Directory -Force $root, $out | Out-Null
+            Copy-Item "target/$env:TARGET/release/$($package.Exe).exe" $root
+            python scripts/uwp/make-logos.py (Join-Path $root 'Assets') $package.Logos
+            if ($LASTEXITCODE -ne 0) { throw 'the logos were not made' }
+            [xml]$manifest = Get-Content "samples/$($package.Sample)/AppxManifest.xml" -Raw
+            $manifest.Package.Identity.Version = $version
 
-          $publisher = $manifest.Package.Identity.Publisher
-          $cert = New-SelfSignedCertificate -Type Custom -Subject $publisher `
-            -KeyUsage DigitalSignature -FriendlyName 'FerroUI Xbox sample' `
-            -CertStoreLocation 'Cert:\CurrentUser\My' -NotAfter (Get-Date).AddYears(1) `
-            -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
-          Export-Certificate -Cert $cert -FilePath out\FerroUI.XboxController.cer | Out-Null
-          & (Join-Path $sdk.FullName 'x64\signtool.exe') sign /fd SHA256 /sha1 $cert.Thumbprint /s My $msix
-          if ($LASTEXITCODE -ne 0) { throw 'signtool sign failed' }
-          Get-ChildItem out | Format-Table Name, Length
-          "msix=$msix" >> $env:GITHUB_OUTPUT
-          "dir=$root" >> $env:GITHUB_OUTPUT
+            # The game variant can be installed alongside the plain app.
+            if ($package.Game) {
+              $manifest.Package.Identity.Name += '.Game'
+              $manifest.Package.Properties.DisplayName += ' (Game Mode)'
+              $manifest.Package.Applications.Application.VisualElements.DisplayName += ' (Game Mode)'
+              $rescap = 'http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities'
+              $manifest.Package.SetAttribute('xmlns:rescap', $rescap)
+              $manifest.Package.IgnorableNamespaces += ' rescap'
+              $capabilities = $manifest.CreateElement('Capabilities', $manifest.Package.NamespaceURI)
+              $capability = $manifest.CreateElement('rescap', 'Capability', $rescap)
+              $capability.SetAttribute('Name', 'expandedResources')
+              $null = $capabilities.AppendChild($capability)
+              $null = $manifest.Package.AppendChild($capabilities)
+            }
 
-      # Which libraries the executable imports, and the ones an Xbox may not have (opengl32, gdi32,
-      # usp10, fontsub, the desktop C runtime): informative, the console run decides.
+            $manifest.Save((Join-Path $root 'AppxManifest.xml'))
+            $identity = $manifest.Package.Identity.Name
+            $publisher = $manifest.Package.Identity.Publisher
+            "Package identity: $identity, $publisher, version $version"
+
+            $msix = Join-Path $out "$($identity)_$($version)_x64.msix"
+            & (Join-Path $sdk.FullName 'x64\makeappx.exe') pack /d $root /p $msix /o
+            if ($LASTEXITCODE -ne 0) { throw 'makeappx pack failed' }
+
+            $certOptions = @{
+              Type = 'Custom'
+              Subject = $publisher
+              KeyUsage = 'DigitalSignature'
+              FriendlyName = $identity
+              CertStoreLocation = 'Cert:\CurrentUser\My'
+              NotAfter = (Get-Date).AddYears(1)
+              TextExtension = @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
+            }
+            $cert = New-SelfSignedCertificate @certOptions
+            Export-Certificate -Cert $cert -FilePath (Join-Path $out "$identity.cer") | Out-Null
+            & (Join-Path $sdk.FullName 'x64\signtool.exe') sign /fd SHA256 /sha1 $cert.Thumbprint /s My $msix
+            if ($LASTEXITCODE -ne 0) { throw 'signtool sign failed' }
+            Get-ChildItem $out | Format-Table Name, Length
+          }
+
       - name: Import audit
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         shell: pwsh
-        run: ./scripts/uwp/audit-imports.ps1 -PackageDirectory "${{ steps.package.outputs.dir }}" -OutputDirectory out/imports
+        run: |
+          foreach ($package in Get-ChildItem out -Directory) {
+            "Imports for $($package.Name)"
+            pwsh -NoProfile -File scripts/uwp/audit-imports.ps1 -PackageDirectory (Join-Path $env:RUNNER_TEMP $package.Name) -OutputDirectory (Join-Path $package.FullName 'imports')
+            if ($LASTEXITCODE -ne 0) { throw "Import audit failed for $($package.Name)" }
+          }
 
-      # The Windows App Certification Kit, non-blocking: hosted runners may lack it, or the
-      # interactive session it can wait for. Its report goes into the artifact.
       - name: Windows App Certification Kit (non-blocking)
-        id: wack
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         continue-on-error: true
-        timeout-minutes: 25
+        timeout-minutes: 130
         shell: pwsh
-        run: ./scripts/uwp/run-wack.ps1 -PackagePath "${{ steps.package.outputs.msix }}" -ReportDirectory out/wack -CertificatePath out/FerroUI.XboxController.cer -TimeoutMinutes 20
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          foreach ($package in Get-ChildItem out -Directory) {
+            "WACK for $($package.Name)"
+            $msix = (Get-ChildItem $package.FullName -Filter '*.msix').FullName
+            $cer = (Get-ChildItem $package.FullName -Filter '*.cer').FullName
+            pwsh -NoProfile -File scripts/uwp/run-wack.ps1 -PackagePath $msix -ReportDirectory (Join-Path $package.FullName 'wack') -CertificatePath $cer -TimeoutMinutes 20
+            if ($LASTEXITCODE -ne 0) { Write-Warning "WACK could not finish for $($package.Name) (exit $LASTEXITCODE)" }
+          }
+          exit 0
 
-      - name: Upload the package, the certificate and the reports
+      - name: Upload the controller package
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (Node 24)
         with:
           name: xbox-controller-msix
-          path: |
-            out/*.msix
-            out/*.cer
-            out/imports/
-            out/wack/
+          path: out/xbox-controller/
           if-no-files-found: error
 
-      # The symbols of the executable, for a crash read back from the console (not in the package).
-      - name: Upload the symbols
+      - name: Upload the catalog package
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (Node 24)
+        with:
+          name: control-catalog-xbox-msix
+          path: out/control-catalog-xbox/
+          if-no-files-found: error
+
+      - name: Upload the catalog game-mode package
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (Node 24)
+        with:
+          name: control-catalog-xbox-game-msix
+          path: out/control-catalog-xbox-game/
+          if-no-files-found: error
+
+      - name: Upload the controller symbols
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (Node 24)
         with:
           name: xbox-controller-pdb
           path: target/x86_64-pc-windows-msvc/release/xbox_controller.pdb
+          if-no-files-found: warn
+
+      - name: Upload the catalog symbols (both modes)
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (Node 24)
+        with:
+          name: control-catalog-xbox-pdb
+          path: target/x86_64-pc-windows-msvc/release/control_catalog_xbox.pdb
           if-no-files-found: warn

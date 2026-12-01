@@ -36,7 +36,7 @@ No `windows` crate. The functions of the system come from `windows-sys` (declara
 - `Windows.UI.Core`: `CoreWindow` (bounds, dispatcher, `Activate`, `GetKeyState`, `Activated`, `KeyDown`, `KeyUp` with the physical status of the key, `SizeChanged`, `VisibilityChanged`, `Closed`), `CoreDispatcher` (`ProcessEvents`, `RunAsync`), `DispatchedHandler`, `SystemNavigationManager` and `BackRequested`;
 - `Windows.UI.ViewManagement`: the layout scaling and the bounds mode of the view;
 - `Windows.Graphics.Display`: `DisplayInformation` (`RawPixelsPerViewPixel`, `ResolutionScale`, `DpiChanged`);
-- `Windows.System`: `MemoryManager.AppMemoryUsage`;
+- `Windows.System`: `MemoryManager.AppMemoryUsage` and `AppMemoryUsageLimit`;
 - `Windows.Storage`: the local folder of the application data (the log).
 
 A method the host does not call keeps its slot with placeholder types. The ten parameterized delegates carry the identifiers the Windows Runtime derives from their signatures; a test derives every one again, and others check the identifiers of the metadata, the layout of the structures and the slots of the methods the host calls **[V]**.
@@ -98,7 +98,7 @@ The render loop runs on a `UiThreadRenderTimer` (60 frames per second at most), 
 On an Xbox every button of the controller arrives as a key of the window, `CoreWindow.KeyDown` and `KeyUp`, with its own virtual key (`GamepadA`, `GamepadB`, `GamepadX`, `GamepadY`, `GamepadView`, `GamepadMenu`, the D-pad, the shoulders, the triggers, the directions of both thumbsticks), and the system repeats the key-down of a button that is held. That is the only source of controller input the host uses: it is event-driven, so nothing runs while nothing is pressed (the console slows down an application's CPU work after about 10 s without input, section 6, and a poll of `Windows.Gaming.Input` at 60 Hz woke the UI thread for as long as a controller was connected). Milestone 2 first polled `Windows.Gaming.Input.Gamepad` for the diagram; the poll, its hotplug events and their bindings are removed: the keys give every button the diagram shows, and the analogue values a poll would add (the triggers, the positions of the sticks) are shown by nothing.
 
 1. **Into FerroUI.** The host turns mapped gamepad virtual keys into `RawKeyEventArgs` with `KeyDeviceType::Gamepad` and sends them through `SwapChainTopLevelImpl::input` (with its input root and the registered `KeyboardDevice`, `send_framework_key`), mirroring `FerroSwapChainPanel::dispatch_key`. Because XY focus defaults to `XYFocusNavigationModes::GAMEPAD | REMOTE` (`src/FerroUI.Base/input/navigation/xy_focus.rs`), D-pad and left-thumbstick arrows navigate between the nine buttons via `KeyboardNavigationHandler` with no application navigation code, and `GamepadA` (`Key::Enter`) clicks the focused button (`Button::on_key_down`, which clicks on every Enter key-down). The system's auto-repeat is kept for the directions, so a held direction moves on; a repeated key-down of A (`CorePhysicalKeyStatus.WasKeyDown` of the event's `KeyStatus`) is marked handled and not forwarded (`KeyAction::DropRepeat`), so holding A clicks once and never clicks the button the focus moves to while A is still down. When FerroUI marks `RawKeyEventArgs` handled, the host sets `ICoreWindowEventArgs::Handled = true` so the system does not also act on the key; `GamepadB` additionally has a `SystemNavigationManager.BackRequested` handler that always marks it handled. `GamepadView` is handled directly by the host: it marks the event handled and triggers clean shutdown via `UwpLifetime::shutdown(0)`.
-2. **To the application.** After the framework has had it, every key event (the gamepad's X, Y, Menu, shoulders and triggers included, which the framework does not get) is raised by the lifetime as a `KeyInput` (virtual key, down or up, repeat, handled) to the handlers of `UwpLifetime::key_input`, on the UI thread. The sample drives its diagram and its line of the last input from them (section 5).
+2. **To the application.** After the framework has had it, every key event (the gamepad's X, Y, Menu and triggers included, which the framework does not get) is raised by the lifetime as a `KeyInput` (virtual key, down or up, repeat, handled) to the handlers of `UwpLifetime::key_input`, on the UI thread. The sample drives its diagram and its line of the last input from them (section 5).
 
 | Gamepad | Virtual key | Framework key |
 |---|---|---|
@@ -106,6 +106,7 @@ On an Xbox every button of the controller arrives as a key of the window, `CoreW
 | Left thumbstick | `GamepadLeftThumbstickUp` (211) ... `GamepadLeftThumbstickLeft` (214) | `Key::Up`, `Down`, `Left`, `Right` (repeats kept) |
 | A | `GamepadA` (195) | `Key::Enter` (repeats dropped) |
 | B | `GamepadB` (196) | `Key::Escape` |
+| LB / RB | `GamepadLeftShoulder` (200), `GamepadRightShoulder` (199) | `Key::GamepadLeftShoulder`, `Key::GamepadRightShoulder` |
 | View | `GamepadView` (208) | none: the host closes the application |
 | X, Y, Menu, the others | 197, 198, 207, ... | none: to the application only |
 
@@ -136,7 +137,7 @@ Added to the workspace: the members `src/Windows/FerroUI.Uwp` and `samples/XboxC
 
 ## 5. The sample, the package and CI
 
-`samples/XboxController`: the view (`lib.rs`, plain framework code with the builders of `ferroui-view`, checked and tested on every host) and the application (`main.rs`, Windows only). The view: a diagram of the controller drawn with shapes (the body as a path, the D-pad's four parts, A, B, X and Y in the colours of the controller, View and Menu, two sticks), each part with a pressed state (`ControllerState`), set by the key events of the window (`ControllerState::on_key`, from `UwpLifetime::key_input`) and cleared when the window loses the input (deactivated, hidden or suspended); a 3 by 3 uniform grid of nine buttons, of which 5 takes directional focus (`NavigationMethod::Directional`) once the window has the input, so its focus rectangle shows (section 3.6), and clicking a button with A sets the status line to `Last input: A → button N`; and the status line `Last input: <input> · Memory: <N> MiB`. The last input is resolved once per key event, on the first key-down of a press: the key-down of A that clicked keeps the name of the button, any other key names itself, and the directions of the left thumbstick, which move the focus but have no part on the diagram, are named too (`Left stick left`). The memory is read from `MemoryManager.AppMemoryUsage` once a second while the window is visible, and not while it is hidden or suspended. The application's session unsubscribes from the lifetime's events and stops its timer before the exit disposes the owner of the view, and the lifetime raises none of them after the shutdown, so a visibility or resume event that `ProcessOneAndAllPending` delivers after the exit reaches no disposed signal. The layout is for 1920 by 1080 effective pixels with a margin of 5 % on each side. The application mounts the view under a root `Owner`, uses the WinUI theme in its dark variant, Skia with a GPU resource cache of 96 MiB, HarfBuzz, and the built-in Inter as the default family (the theme asks for Segoe UI first). Tests mount the view with the controls' test services and verify its parts and the state of every key; mounted under `WinUITheme` (dark) in a top-level made as the host makes it, with keys sent through the host's own mapping, they verify the initial focus and its adorner (the theme's, white, at the place of button 5), mixed input (D-pad and A in either order, the left stick, X) and one click for a held A **[V]**.
+`samples/XboxController`: the view (`lib.rs`, plain framework code with the builders of `ferroui-view`, checked and tested on every host) and the application (`main.rs`, Windows only). The view: a diagram of the controller drawn with shapes (the body as a path, the D-pad's four parts, A, B, X and Y in the colours of the controller, View and Menu, two sticks), each part with a pressed state (`ControllerState`), set by the key events of the window (`ControllerState::on_key`, from `UwpLifetime::key_input`) and cleared when the window loses the input (deactivated, hidden or suspended); a 3 by 3 uniform grid of nine buttons, of which 5 takes directional focus (`NavigationMethod::Directional`) once the window has the input, so its focus rectangle shows (section 3.6), and clicking a button with A sets the status line to `Last input: A → button N`; and the status line `Last input: <input> · Memory: <N> MiB`. The last input is resolved once per key event, on the first key-down of a press: the key-down of A that clicked keeps the name of the button, any other key names itself, and the directions of the left thumbstick, which move the focus but have no part on the diagram, are named too (`Left stick left`). The memory is read from `MemoryManager.AppMemoryUsage` once a second while the window is visible, and not while it is hidden or suspended. The application's session unsubscribes from the lifetime's events and stops its timer before the exit disposes the owner of the view, and the lifetime raises none of them after the shutdown, so a visibility or resume event that `ProcessOneAndAllPending` delivers after the exit reaches no disposed signal. The layout is for 1920 by 1080 effective pixels with a margin of 5 % on each side. The application mounts the view under a root `Owner`, uses the WinUI theme in its dark variant, Skia with a GPU resource cache derived from the reported application memory limit, HarfBuzz, and the built-in Inter as the default family (the theme asks for Segoe UI first). Tests mount the view with the controls' test services and verify its parts and the state of every key; mounted under `WinUITheme` (dark) in a top-level made as the host makes it, with keys sent through the host's own mapping, they verify the initial focus and its adorner (the theme's, white, at the place of button 5), mixed input (D-pad and A in either order, the left stick, X) and one click for a held A **[V]**.
 
 The link (`build.rs`, Windows only): `/APPCONTAINER`, which the certification kit checks, and `/DELAYLOAD` of the desktop libraries the C and C++ parts may import but the host never calls (OpenGL and GDI of the WGL mode and of Skia's native GL interface, Direct3D 9 of ANGLE, Uniscribe, the font subsetter, and what ANGLE's debug and system information code links), so that a library the console lacks stops the process only if it is called.
 
@@ -164,7 +165,7 @@ Measured on a Series X for a plain UWP application (not a game):
 
 | Limit | Value | What the host does |
 |---|---|---|
-| Memory | 1024 MiB for the application, CPU and GPU together | Skia's GPU resource cache 96 MiB (`SkiaOptions::max_gpu_resource_size_bytes`); the swap chain has two buffers; the suspension trims the device; the sample shows `AppMemoryUsage` |
+| Memory | 1024 MiB for the application, CPU and GPU together | each sample sets `SkiaOptions::max_gpu_resource_size_bytes` from its reported limit; the swap chain has two buffers; the suspension trims the device; the sample shows `AppMemoryUsage` |
 | GPU | about 1.86 TFLOP/s for the application | frames only while something is dirty, at most one per vertical blank |
 | CPU | 4 shared cores; throughput is flat beyond 4 threads | no thread of the host: the UI thread renders, the timers are the system pool's |
 | Idle | after about 10 s without input, CPU and GPU copies slow down 2 to 4 times | nothing is drawn while nothing changes; a frame after a pause may take longer |
@@ -181,3 +182,101 @@ Measured on a Series X for a plain UWP application (not a game):
 - **Rendering on the UI thread** (section 3.4) shares one core between layout and rasterisation; a heavy view would show it.
 - **Timer resolution.** The render timer's ticks come through a timer of the thread pool, whose resolution is the system's timer resolution (15.6 ms by default on Windows): an animation may run at 30 frames per second where 60 were asked. Pacing the frames by the presentation (the frame latency waitable object of the swap chain) is the fix when animations matter (milestone 2 or later).
 - **Linker warnings of ANGLE.** `mozangle` links `libEGL` and `libGLESv2` statically into one executable, and `libEGL` declares the entry points of `libGLESv2` as imported from a DLL: the linker resolves them locally and says so 109 times (`LNK4217`). Harmless, and in third-party code; not silenced.
+
+## 8. ControlCatalog on Xbox
+
+`samples/ControlCatalog.Xbox` uses the catalog's shared `App`, `PageNavigationHost`, and
+WinUI 3 theme in dark mode. Skia draws through ANGLE on the UI thread. The
+wrapper gives the shell a 48-DIP TV margin and supplies Inter and the catalog's
+bundled fallback fonts. The controller sample and both catalog packages can
+be installed together.
+
+| Deploy option | App identity | MSIX artifact |
+|---|---|---|
+| `--app controller` (default) | `FerroUI.XboxController` | `xbox-controller-msix` |
+| `--app catalog` | `FerroUI.ControlCatalog` | `control-catalog-xbox-msix` |
+| `--app catalog-game` | `FerroUI.ControlCatalog.Game` | `control-catalog-xbox-game-msix` |
+
+Use `scripts/uwp/console/deploy-xbox.sh --app catalog` with the same environment as
+in section 5. An optional directory supplies a downloaded package. The script
+checks its manifest identity against the selected app before contacting the
+console. CI builds the catalog executable once, packages both modes with the same
+run version, signs them separately, and runs the import audit and WACK against
+each. Both use `control-catalog-xbox-pdb`. The game package declares the restricted
+`expandedResources` capability, which lets the system grant additional memory and
+CPU resources on Xbox. This variant is for Developer Mode experiments. Xbox Store
+certification rejects the capability.
+[Microsoft app capability declarations](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/app-capability-declarations)
+[Microsoft Game Mode guidance](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/gamemode/game-mode-portal)
+
+### 8.1 Controller and platform gaps
+
+- The left pane uses ordinary directional focus. Home takes the initial focus.
+  The D-pad and left stick send arrows, A sends Enter once per press, and View
+  exits. B sends Escape to the focused control. An unhandled B closes the top
+  overlay popup first, then pops a modal or sample page, or goes back in the
+  gallery journal. Popups use the existing popup overlay because the top-level
+  implementation supplies no native popup window.
+- LB and RB send the shoulder keys defined by upstream PR #1468. That PR's
+  selection behavior is for the top pane, so LB/RB have no shell action in the
+  catalog's left pane. [Upstream shoulder navigation PR](https://github.com/wieslawsoltes/FerroUI/pull/1468)
+- The same page list drives Home, the left pane and search. Xbox excludes
+  Dialogs, Window Customizations, System backdrops, Screens and Native Embed
+  because the host has no desktop windows, native pickers, screen enumeration
+  or native child host. The tray and dock integrations belong to the desktop
+  shell. OpenGL demos are already hidden by the catalog. ContentDialog,
+  in-client acrylic and other overlay demos remain available.
+- Clipboard and Drag+Drop are hidden. Features on other pages that ask for a
+  clipboard get no service. Camera, CameraCaptureUI, Video, MediaPlayerElement,
+  MediaPlayerPresenter and MediaTransportControls are hidden pending UWP media
+  providers. QR codes can decode their bundled image. Live scanning is unavailable.
+- Text boxes and search remain available. The host has no integration with
+  the Xbox on-screen keyboard or IME. The standalone FerroBoard demo does
+  not supply system text entry for the rest of the catalog. Demos that depend
+  on pointer position, dragging, hover, touch or pen input remain viewable
+  with a controller, but their pointer-driven interactions need a suitable
+  input device. Window-only settings have no effect. See also the
+  [shared catalog gaps](../../samples/ControlCatalog/GAPS.md).
+
+### 8.2 Memory and console measurements
+
+The app chooses the package capabilities and can set any `SkiaOptions` cache
+size through its builder. Both samples choose the UWP helper's startup
+suggestion of one sixteenth of `AppMemoryUsageLimit` (64 MiB at a 1024 MiB
+limit). When the query returns no limit, they use the renderer default.
+The helper is optional and the host places no cap on the app's resources.
+
+The shared catalog builds page entries and factories at startup. It constructs
+only the selected page on navigation. The Xbox wrapper disables the shell
+frame's transient cache, so the journal retains page names and recreates
+visited pages. Stack-based samples retain their own active navigation history.
+The bundled gallery raster images are decoded when their page loads. The
+largest photos are 1024 × 683 (about 2.7 MiB each at four bytes per pixel), so
+the wrapper uses the shipped sizes and adds no eager decode or duplicate image
+set. It has no exclusions based on measured memory yet.
+
+The host writes a startup usage and limit reading to `ferroui-uwp.log`. The
+catalog logs the page name, usage and current limit on navigation and once a
+second at background dispatcher priority while the app is visible and
+resumed. Nested pages include their class name. Sampling neither invalidates
+the view nor polls the controller. Check the reported limit on both packages
+after activation. The system may change it after the initial reading.
+
+Console checks **[Console]**:
+
+1. Deploy both catalog variants alongside the controller sample. Start the plain
+   catalog first, verify dark Home draws, and record time to first frame.
+2. Navigate from Home to the tree on the left and back into content with the
+   D-pad and left stick. Expand a section, choose a page, and verify that
+   holding A activates once. Check that the visible focus survives journal back.
+3. Exercise ComboBox, a menu, a non-focusable popup and ContentDialog. Verify B
+   dismisses the overlay before navigating back. Open a nested sample and use B
+   to return to its gallery page.
+4. Verify the excluded pages are absent from the list and Home. Try the offline
+   QR demo and verify the keyboard gap on a text box.
+5. Visit image, data grid, chart, effect and 3D pages, repeat the route, and leave
+   each variant idle. Compare peak and settled memory and the actual limits in
+   their separate logs. If any page exceeds the plain app's budget, record the
+   page and its measured use.
+6. Open the guide, suspend and resume, and press View to exit. Verify sampling
+   pauses when the app is hidden or suspended and resumes when it is visible.
