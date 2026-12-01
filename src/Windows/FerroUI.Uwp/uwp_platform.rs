@@ -376,7 +376,7 @@ mod imp {
 
         /// Logs the element that has the focus in the root, whether it shows
         /// its focus (`:focus-visible`) and the adorners of the layer that
-        /// draws its focus visual.
+        /// draws its focus visual, with their clips.
         pub(crate) fn log_focus(&self, when: &str) {
             let Some(top_level) = self.top_level.borrow().clone() else {
                 uwp_log::info(&format!("focus {when}: no root"));
@@ -399,7 +399,10 @@ mod imp {
                             .render_transform()
                             .map(|transform| transform.value())
                             .map(|matrix| (matrix.m31, matrix.m32));
-                        format!("{:?} at {offset:?}", adorner.bounds())
+                        // A clip cuts a ring that lies outside its element
+                        // (`AdornerLayer.IsClipEnabled`).
+                        let clip = adorner.clip().map(|clip| clip.bounds());
+                        format!("{:?} at {offset:?}, clip {clip:?}", adorner.bounds())
                     })
                     .collect::<Vec<_>>()
             });

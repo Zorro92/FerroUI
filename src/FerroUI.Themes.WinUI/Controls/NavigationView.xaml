@@ -122,6 +122,7 @@
     <Setter Property="FocusAdorner">
       <FocusAdornerTemplate>
         <Border Margin="-4,0"
+                AdornerLayer.IsClipEnabled="False"
                 BorderThickness="2"
                 BorderBrush="{DynamicResource SystemControlFocusVisualPrimaryBrush}"
                 CornerRadius="{DynamicResource ControlCornerRadius}">

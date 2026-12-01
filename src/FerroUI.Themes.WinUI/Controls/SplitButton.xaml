@@ -76,6 +76,7 @@
     <Setter Property="FocusAdorner">
       <FocusAdornerTemplate>
         <Border Margin="-3"
+                AdornerLayer.IsClipEnabled="False"
                 BorderThickness="2"
                 BorderBrush="{DynamicResource SystemControlFocusVisualPrimaryBrush}"
                 CornerRadius="{DynamicResource ControlCornerRadius}">
@@ -132,6 +133,7 @@
     <Setter Property="FocusAdorner">
       <FocusAdornerTemplate>
         <Border Margin="-1"
+                AdornerLayer.IsClipEnabled="False"
                 BorderThickness="2"
                 BorderBrush="{DynamicResource SystemControlFocusVisualPrimaryBrush}"
                 CornerRadius="{DynamicResource ControlCornerRadius}">
@@ -392,6 +394,7 @@
     <Setter Property="FocusAdorner">
       <FocusAdornerTemplate>
         <Border Margin="-3"
+                AdornerLayer.IsClipEnabled="False"
                 BorderThickness="2"
                 BorderBrush="{DynamicResource SystemControlFocusVisualPrimaryBrush}"
                 CornerRadius="{DynamicResource ControlCornerRadius}">
@@ -450,6 +453,7 @@
     <Setter Property="FocusAdorner">
       <FocusAdornerTemplate>
         <Border Margin="-3"
+                AdornerLayer.IsClipEnabled="False"
                 BorderThickness="2"
                 BorderBrush="{DynamicResource SystemControlFocusVisualPrimaryBrush}"
                 CornerRadius="{DynamicResource ControlCornerRadius}">
