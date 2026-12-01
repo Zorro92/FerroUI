@@ -118,7 +118,8 @@ CURL=(curl -sSk --cookie-jar "$JAR" --cookie "$JAR")
 
 # Device Portal wants its CSRF cookie echoed back as a header on every POST.
 "${CURL[@]}" -f -o /dev/null "$BASE/api/os/info"
-CSRF="$(awk '$6 == "CSRF-Token" { print $7 }' "$JAR")"
+# After a console restart Device Portal sets the cookie twice; the last one is the valid one.
+CSRF="$(awk '$6 == "CSRF-Token" { token = $7 } END { print token }' "$JAR")"
 
 FORM=(-F "package=@$MSIX")
 [[ -n "$CER" ]] && FORM+=(-F "certificate=@$CER")

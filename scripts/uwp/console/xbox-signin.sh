@@ -30,7 +30,7 @@ fi
 
 # Device Portal wants its CSRF cookie echoed back as a header on every write.
 "${CURL[@]}" -f -o /dev/null "$BASE/api/os/info"
-CSRF="$(awk '$6 == "CSRF-Token" { print $7 }' "$JAR")"
+CSRF="$(awk '$6 == "CSRF-Token" { token = $7 } END { print token }' "$JAR")"  # the last cookie after a console restart
 "${CURL[@]}" -f -o /dev/null -X PUT -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/json' \
   --data "{\"Users\":$PENDING}" "$BASE/ext/user"
 
