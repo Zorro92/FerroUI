@@ -39,6 +39,10 @@ jobs:
       # As in the Windows job of ci.yml: the MSVC standard library of the image refuses the libclang
       # bindgen of the ANGLE binding runs on; the bindings are declarations only.
       BINDGEN_EXTRA_CLANG_ARGS: -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
+      # The same check stops clang-cl, which compiles Skia from source here ("STL1000: Unexpected
+      # compiler version, expected Clang 22 or newer"): clang-cl, and cl, append `_CL_` to every
+      # command line. Skia's code does not depend on the version of the compiler the STL expects.
+      _CL_: /D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
       CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
       SAMPLE: xbox-controller
     defaults:
