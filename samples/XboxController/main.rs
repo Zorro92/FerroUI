@@ -22,7 +22,6 @@ mod app {
     use ferroui_base::styling::ThemeVariant;
     use ferroui_base::threading::{Dispatcher, DispatcherPriority, DispatcherTimer};
     use ferroui_base::{ferro_class, ferro_impl_classes, instantiate, FerroObjectImpl, Ref};
-    use ferroui_controls::application_lifetimes::IControlledApplicationLifetime;
     use ferroui_controls::{
         AppBuilder, Application, ApplicationImpl, ApplicationImplExt, NewApplication,
     };
