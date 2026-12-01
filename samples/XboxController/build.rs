@@ -1,6 +1,6 @@
 //! The build of the Xbox sample.
 //!
-//! * The units of the WinUI theme the sample needs (docs/xaml-themes.md, section 3): the build reads
+//! * For the Windows target, the units of the WinUI theme the sample needs (docs/xaml-themes.md, section 3): the build reads
 //!   the sources of the crate, finds the controls its builders make, and writes the table `main.rs`
 //!   constructs the theme with.
 //! * For the Windows target, the link of the executable as a UWP application
@@ -29,13 +29,15 @@ const DELAY_LOADED: &[&str] = &[
 ];
 
 fn main() {
-    ferroui_build::Build::from_env()
-        .type_system(ferroui_build::TypeSystem::Model)
-        .theme("WinUITheme")
-        .run();
-
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    // The application, and so the theme, is built for Windows only (`main.rs`, Cargo.toml).
+    if target_os == "windows" {
+        ferroui_build::Build::from_env()
+            .type_system(ferroui_build::TypeSystem::Model)
+            .theme("WinUITheme")
+            .run();
+    }
     if target_os == "windows" && target_env == "msvc" {
         println!("cargo:rustc-link-arg-bins=/APPCONTAINER");
         for library in DELAY_LOADED {

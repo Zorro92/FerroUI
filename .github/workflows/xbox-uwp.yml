@@ -51,10 +51,11 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0 (Node 24)
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
         with:
           targets: x86_64-pc-windows-msvc
+          components: clippy
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           key: xbox-uwp-crt-static
@@ -68,7 +69,7 @@ jobs:
       # of the key, and later runs install it from the cache through a file URL.
       - name: Restore the Skia archive (static C runtime)
         id: skia-cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0 (Node 24)
         with:
           path: .skia-cache
           key: skia-static-${{ runner.os }}-${{ hashFiles('external/rust-skia-bindings/Cargo.toml', 'external/rust-skia-bindings/.cargo_vcs_info.json') }}-${{ github.run_id }}
@@ -93,6 +94,12 @@ jobs:
           fi
           echo "::notice::built in $(( $(date +%s) - start )) s"
 
+      # The host and the sample are free of warnings for the target they are made for (their own
+      # code: `--no-deps` leaves the crates they use alone).
+      - name: Clippy of the host and the sample (warnings are errors)
+        if: ${{ hashFiles('samples/XboxController/Cargo.toml') != '' }}
+        run: cargo clippy --locked --release --no-deps --target "$TARGET" -p ferroui-uwp -p "$SAMPLE" -- -D warnings
+
       - name: Keep the Skia archive for the next runs
         id: skia-archive
         if: ${{ !cancelled() }}
@@ -111,7 +118,7 @@ jobs:
           echo "new=true" >> "$GITHUB_OUTPUT"
       - name: Save the Skia archive
         if: ${{ !cancelled() && steps.skia-archive.outputs.new == 'true' }}
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0 (Node 24)
         with:
           path: .skia-cache
           key: skia-static-${{ runner.os }}-${{ hashFiles('external/rust-skia-bindings/Cargo.toml', 'external/rust-skia-bindings/.cargo_vcs_info.json') }}-${{ github.run_id }}
@@ -176,7 +183,7 @@ jobs:
 
       - name: Upload the package, the certificate and the reports
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (Node 24)
         with:
           name: xbox-controller-msix
           path: |
@@ -189,7 +196,7 @@ jobs:
       # The symbols of the executable, for a crash read back from the console (not in the package).
       - name: Upload the symbols
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (Node 24)
         with:
           name: xbox-controller-pdb
           path: target/x86_64-pc-windows-msvc/release/xbox_controller.pdb

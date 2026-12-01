@@ -25,11 +25,12 @@ test = false
 ferroui-base = { workspace = true }
 ferroui-controls = { workspace = true }
 ferroui-view = { workspace = true }
+
+# The application (`main.rs`): the host with ANGLE, the renderer, the text shaping, the font and the
+# theme (whose units the build lists in the table of compiled markup).
+[target.'cfg(windows)'.dependencies]
 ferroui-themes-winui = { workspace = true }
 ferroui-markup-xaml = { workspace = true }
-
-# The application (`main.rs`): the host with ANGLE, the renderer, the text shaping and the font.
-[target.'cfg(windows)'.dependencies]
 ferroui-uwp = { workspace = true, features = ["angle"] }
 ferroui-skia = { workspace = true }
 ferroui-harfbuzz = { workspace = true }

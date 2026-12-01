@@ -23,6 +23,7 @@ mod uwp {
     include!(concat!(env!("OUT_DIR"), "/uwp.rs"));
 }
 
+#[cfg_attr(not(windows), allow(unused_imports))]
 pub use uwp::*;
 
 /// What an object of the host answers as an `IInspectable`: the
