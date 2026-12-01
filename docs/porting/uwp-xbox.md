@@ -106,7 +106,7 @@ On an Xbox every button of the controller arrives as a key of the window, `CoreW
 | Left thumbstick | `GamepadLeftThumbstickUp` (211) ... `GamepadLeftThumbstickLeft` (214) | `Key::Up`, `Down`, `Left`, `Right` (repeats kept) |
 | A | `GamepadA` (195) | `Key::Enter` (repeats dropped) |
 | B | `GamepadB` (196) | `Key::Escape` |
-| LB / RB | `GamepadLeftShoulder` (200), `GamepadRightShoulder` (199) | `Key::GamepadLeftShoulder`, `Key::GamepadRightShoulder` |
+| LB / RB | `GamepadLeftShoulder` (200), `GamepadRightShoulder` (199) | none yet: `Key` gains shoulder keys with upstream #1468, which is not merged; adding variants to the exhaustive `Key` in 0.6 would break the API gate. The application gets LB/RB through `key_input`. |
 | View | `GamepadView` (208) | none: the host closes the application |
 | X, Y, Menu, the others | 197, 198, 207, ... | none: to the application only |
 
@@ -217,9 +217,11 @@ certification rejects the capability.
   overlay popup first, then pops a modal or sample page, or goes back in the
   gallery journal. Popups use the existing popup overlay because the top-level
   implementation supplies no native popup window.
-- LB and RB send the shoulder keys defined by upstream PR #1468. That PR's
-  selection behavior is for the top pane, so LB/RB have no shell action in the
-  catalog's left pane. [Upstream shoulder navigation PR](https://github.com/wieslawsoltes/FerroUI/pull/1468)
+- LB and RB do nothing in the catalog yet. Upstream PR #1468 adds the
+  framework's shoulder keys and NavigationView's shoulder navigation, but it is
+  not merged, and adding the keys here would add variants to the exhaustive
+  `Key` within 0.6 (the API gate). Applications still get LB/RB through
+  `key_input`. [Upstream shoulder navigation PR](https://github.com/wieslawsoltes/FerroUI/pull/1468)
 - The same page list drives Home, the left pane and search. Xbox excludes
   Dialogs, Window Customizations, System backdrops, Screens and Native Embed
   because the host has no desktop windows, native pickers, screen enumeration

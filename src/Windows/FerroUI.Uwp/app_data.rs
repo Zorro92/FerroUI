@@ -12,8 +12,9 @@ pub fn mebibytes(bytes: u64) -> u64 {
 /// the renderer. Applications can supply their own renderer options instead.
 pub fn suggested_gpu_cache_bytes(limit: Option<u64>) -> Option<i64> {
     limit
-        .filter(|&bytes| bytes > 0)
-        .map(|bytes| (bytes / 16) as i64)
+        .map(|bytes| bytes / 16)
+        .filter(|&cache| cache > 0)
+        .map(|cache| cache as i64)
 }
 
 #[cfg(windows)]
@@ -97,6 +98,7 @@ mod tests {
     fn gpu_cache_follows_the_reported_limit() {
         assert_eq!(None, suggested_gpu_cache_bytes(None));
         assert_eq!(None, suggested_gpu_cache_bytes(Some(0)));
+        assert_eq!(None, suggested_gpu_cache_bytes(Some(15)));
         assert_eq!(Some(64 << 20), suggested_gpu_cache_bytes(Some(1 << 30)));
         assert_eq!(Some(320 << 20), suggested_gpu_cache_bytes(Some(5 << 30)));
     }
