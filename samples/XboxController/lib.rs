@@ -20,6 +20,20 @@ pub const DESIGN_HEIGHT: f64 = 1080.0;
 pub const SAFE_MARGIN_X: f64 = DESIGN_WIDTH * 0.05;
 pub const SAFE_MARGIN_Y: f64 = DESIGN_HEIGHT * 0.05;
 
+/// `Windows.Gaming.Input.GamepadButtons` bit flags for the parts shown on the diagram.
+pub mod gamepad_buttons {
+    pub const MENU: u32 = 1;
+    pub const VIEW: u32 = 2;
+    pub const A: u32 = 4;
+    pub const B: u32 = 8;
+    pub const X: u32 = 16;
+    pub const Y: u32 = 32;
+    pub const DPAD_UP: u32 = 64;
+    pub const DPAD_DOWN: u32 = 128;
+    pub const DPAD_LEFT: u32 = 256;
+    pub const DPAD_RIGHT: u32 = 512;
+}
+
 /// A part of the controller that the diagram shows pressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ControllerButton {
@@ -48,6 +62,22 @@ impl ControllerButton {
         ControllerButton::View,
         ControllerButton::Menu,
     ];
+
+    /// The `Windows.Gaming.Input.GamepadButtons` bit for this part.
+    pub const fn gamepad_bit(self) -> u32 {
+        match self {
+            ControllerButton::DPadUp => gamepad_buttons::DPAD_UP,
+            ControllerButton::DPadDown => gamepad_buttons::DPAD_DOWN,
+            ControllerButton::DPadLeft => gamepad_buttons::DPAD_LEFT,
+            ControllerButton::DPadRight => gamepad_buttons::DPAD_RIGHT,
+            ControllerButton::A => gamepad_buttons::A,
+            ControllerButton::B => gamepad_buttons::B,
+            ControllerButton::X => gamepad_buttons::X,
+            ControllerButton::Y => gamepad_buttons::Y,
+            ControllerButton::View => gamepad_buttons::VIEW,
+            ControllerButton::Menu => gamepad_buttons::MENU,
+        }
+    }
 
     /// The name of the part: what the line of the last input shows.
     pub fn label(self) -> &'static str {
@@ -84,6 +114,10 @@ pub struct ControllerState {
     pub last_input: Signal<Option<String>>,
     /// The memory the application uses, in mebibytes, once it has been read.
     pub memory_mib: Signal<Option<u64>>,
+    /// Set when `on_click` (from `CoreWindow.KeyDown(GamepadA)`) runs before the
+    /// next gamepad poll observes the A button transition, so the poll does not
+    /// overwrite `"A → button N"` with `"A"`.
+    a_click_pending: Signal<bool>,
 }
 
 impl ControllerState {
@@ -101,6 +135,7 @@ impl ControllerState {
             menu: signal(false),
             last_input: signal(None),
             memory_mib: signal(None),
+            a_click_pending: signal(false),
         }
     }
 
@@ -120,11 +155,45 @@ impl ControllerState {
         }
     }
 
-    /// Sets the pressed state of a part; a press is the last input.
+    /// Sets the pressed state of a part; a rising edge (release -> press) updates
+    /// `last_input` without triggering extra updates while held.
     pub fn set_pressed(&self, button: ControllerButton, pressed: bool) {
+        let was_pressed = self.pressed(button).get_untracked();
         self.pressed(button).set_if_changed(pressed);
-        if pressed {
-            self.last_input.set(Some(button.label().to_owned()));
+        if pressed && !was_pressed {
+            if button == ControllerButton::A && self.a_click_pending.get_untracked() {
+                self.a_click_pending.set(false);
+            } else {
+                self.a_click_pending.set(false);
+                self.last_input.set(Some(button.label().to_owned()));
+            }
+        } else if !pressed && button == ControllerButton::A {
+            self.a_click_pending.set(false);
+        }
+    }
+
+    /// Records a click on grid button `number` (triggered by A / Enter).
+    pub fn record_button_click(&self, number: usize) {
+        if !self.a.get_untracked() {
+            self.a_click_pending.set(true);
+        }
+        self.last_input.set(Some(format!("A → button {number}")));
+    }
+
+    /// Updates every part's pressed state from a `Windows.Gaming.Input.GamepadButtons`
+    /// bitmask. Only changed signals fire, avoiding unnecessary redraws.
+    pub fn apply_gamepad_buttons(&self, buttons: u32) {
+        for button in ControllerButton::ALL {
+            let bit = button.gamepad_bit();
+            self.set_pressed(button, (buttons & bit) == bit);
+        }
+    }
+
+    /// Clears every part's pressed state (e.g. on controller disconnect or suspend).
+    pub fn clear_pressed(&self) {
+        self.a_click_pending.set(false);
+        for button in ControllerButton::ALL {
+            self.pressed(button).set_if_changed(false);
         }
     }
 }
@@ -315,13 +384,16 @@ pub fn button_grid(state: ControllerState) -> Element {
                         .vertical_content_alignment(VerticalAlignment::Center)
                         .font_size(48.0)
                         .content(number.to_string())
-                        .on_click(move |_| state.last_input.set(Some(format!("Button {number}"))));
+                        .on_click(move |_| state.record_button_click(number));
                     if number == 5 {
                         button
                             .node_ref(center)
                             .on_loaded(move |_| {
                                 if let Some(button) = center.get_untracked() {
-                                    button.focus_with(NavigationMethod::Tab, KeyModifiers::NONE);
+                                    button.focus_with(
+                                        NavigationMethod::Directional,
+                                        KeyModifiers::NONE,
+                                    );
                                 }
                             })
                             .into()
@@ -500,5 +572,186 @@ mod tests {
             Some("Last input: D-pad up · Memory: 180 MiB".to_owned()),
             status.text()
         );
+    }
+
+    #[test]
+    fn gamepad_reading_maps_every_button_and_clears_on_disconnect() {
+        let state = ControllerState::new();
+        for button in ControllerButton::ALL {
+            state.apply_gamepad_buttons(button.gamepad_bit());
+            for other in ControllerButton::ALL {
+                assert_eq!(
+                    other == button,
+                    state.pressed(other).get_untracked(),
+                    "while {button:?} is pressed, {other:?} mismatch"
+                );
+            }
+            assert_eq!(
+                Some(button.label().to_owned()),
+                state.last_input.get_untracked()
+            );
+        }
+
+        // Simultaneous buttons light up together; holding them does not overwrite last_input.
+        state.apply_gamepad_buttons(gamepad_buttons::X | gamepad_buttons::Y);
+        assert!(state.x.get_untracked());
+        assert!(state.y.get_untracked());
+        assert!(!state.a.get_untracked());
+        state.last_input.set(Some("sentinel".to_owned()));
+        state.apply_gamepad_buttons(gamepad_buttons::X | gamepad_buttons::Y);
+        assert_eq!(Some("sentinel".to_owned()), state.last_input.get_untracked());
+
+        // Disconnecting clears all pressed states without wiping last_input.
+        state.clear_pressed();
+        for button in ControllerButton::ALL {
+            assert!(!state.pressed(button).get_untracked());
+        }
+        assert_eq!(Some("sentinel".to_owned()), state.last_input.get_untracked());
+    }
+
+    #[test]
+    fn button_click_and_a_poll_preserve_clicked_button_in_either_order() {
+        let state = ControllerState::new();
+
+        // Ordering 1: KeyDown(GamepadA) clicks button before poller sees A.
+        state.record_button_click(5);
+        assert_eq!(
+            Some("A → button 5".to_owned()),
+            state.last_input.get_untracked()
+        );
+        state.apply_gamepad_buttons(gamepad_buttons::A);
+        assert!(state.a.get_untracked());
+        assert_eq!(
+            Some("A → button 5".to_owned()),
+            state.last_input.get_untracked()
+        );
+        state.apply_gamepad_buttons(0);
+        assert!(!state.a.get_untracked());
+
+        // Ordering 2: Poller sees A before KeyDown(GamepadA) clicks button.
+        state.apply_gamepad_buttons(gamepad_buttons::A);
+        assert_eq!(Some("A".to_owned()), state.last_input.get_untracked());
+        state.record_button_click(6);
+        assert_eq!(
+            Some("A → button 6".to_owned()),
+            state.last_input.get_untracked()
+        );
+        state.apply_gamepad_buttons(0);
+
+        // A pressed with no click shows "A".
+        state.apply_gamepad_buttons(gamepad_buttons::A);
+        assert_eq!(Some("A".to_owned()), state.last_input.get_untracked());
+    }
+
+    #[test]
+    fn initial_focus_shows_adorner_and_gamepad_dpad_and_a_navigate_and_click() {
+        use ferroui_base::input::raw::{RawKeyEventArgs, RawKeyEventType};
+        use ferroui_base::input::{
+            IInputDevice, IKeyboardDevice, InputElement, Key, KeyDeviceType, PhysicalKey,
+            RawInputModifiers,
+        };
+        use ferroui_base::layout::ILayoutManager;
+        use ferroui_base::threading::Dispatcher;
+        use ferroui_base::{FerroLocator, LocatorExtensions, Ref};
+        use ferroui_controls::embedding::EmbeddableControlRoot;
+        use ferroui_controls::platform::ITopLevelImpl;
+        use ferroui_controls::primitives::AdornerLayer;
+        use ferroui_controls::templates::{FuncTemplate, ITemplateOf};
+        use ferroui_controls::testing::{MockWindowImpl, TestServices, UnitTestApplication};
+        use ferroui_controls::{Border, Control, TextBlock};
+        use std::rc::Rc;
+
+        let renderer =
+            ferroui_base::rendering::testing::MockPlatformRenderInterface::new(Default::default());
+        let font_manager =
+            ferroui_base::media::fonts::testing::TestFontManagerImpl::headless();
+        let text_shaper = Rc::new(
+            ferroui_base::media::text_formatting::testing::TestTextShaperImpl::new(),
+        );
+        let _app = UnitTestApplication::start(
+            TestServices::focusable_window()
+                .with_render_interface(renderer)
+                .with_font_manager_impl(font_manager)
+                .with_text_shaper_impl(text_shaper),
+        );
+
+        let platform_impl = MockWindowImpl::window(DESIGN_WIDTH, DESIGN_HEIGHT);
+        let top_level_impl: Rc<dyn ITopLevelImpl> = platform_impl.clone();
+        let top_level = EmbeddableControlRoot::with_impl(top_level_impl);
+        top_level.prepare();
+        let scope: Ref<InputElement> = top_level.clone().upcast();
+        top_level.focus_manager().set_focus_scope(&scope);
+
+        let owner = Owner::new_root();
+        let (root, _state) = owner.with(|| {
+            let state = ControllerState::new();
+            (xbox_controller_view(state).mount(), state)
+        });
+        // Give Button5 a focus adorner template (WinUITheme's Button.xaml provides this at runtime),
+        // without pre-creating AdornerLayer, matching the real UWP startup order.
+        let button5 = find::<Button>(&root, "Button5");
+        let template: Rc<dyn ITemplateOf<Option<Ref<Control>>>> =
+            FuncTemplate::new(|| Some(Border::new().upcast()));
+        button5.set_focus_adorner(Some(template));
+
+        top_level.set_content(Some(Control::boxed(&root)));
+        top_level.layout_manager().execute_layout_pass();
+        Dispatcher::ui_thread().run_jobs(None);
+        top_level.layout_manager().execute_layout_pass();
+
+        assert!(button5.is_focused(), "Button 5 should be focused at start");
+        assert!(
+            button5.classes().contains(":focus-visible"),
+            "Button 5 should have :focus-visible at start"
+        );
+        let adorner_layer = AdornerLayer::get_adorner_layer(&button5).expect("adorner layer");
+        assert_eq!(
+            1,
+            adorner_layer.children().count(),
+            "Button 5 should have a visible focus adorner at start"
+        );
+        let adorner = adorner_layer.children().get(0);
+        assert_eq!(
+            button5.bounds().size(),
+            adorner.bounds().size(),
+            "focus adorner should be arranged to Button 5's size"
+        );
+
+        let send_gamepad_key = |key: Key| {
+            let input = platform_impl.input().expect("input callback");
+            let input_root = platform_impl.input_root().expect("input root");
+            let keyboard: Rc<dyn IKeyboardDevice> = FerroLocator::current()
+                .get_service::<dyn IKeyboardDevice>()
+                .expect("keyboard device");
+            let device: Rc<dyn IInputDevice> = keyboard;
+            let args = Rc::new(RawKeyEventArgs::new(
+                device,
+                0,
+                input_root,
+                RawKeyEventType::KeyDown,
+                key,
+                RawInputModifiers::NONE,
+                PhysicalKey::None,
+                None,
+                KeyDeviceType::Gamepad,
+            ));
+            input(args);
+        };
+
+        // D-pad Right moves focus from Button 5 to Button 6.
+        send_gamepad_key(Key::Right);
+        let button6 = find::<Button>(&root, "Button6");
+        assert!(button6.is_focused(), "D-pad Right should focus Button 6");
+        assert!(button6.classes().contains(":focus-visible"));
+
+        // A (Enter) clicks Button 6 and updates the status line.
+        send_gamepad_key(Key::Enter);
+        let status = find::<TextBlock>(&root, "Status");
+        assert_eq!(
+            Some("Last input: A → button 6 · Memory: … MiB".to_owned()),
+            status.text()
+        );
+
+        owner.dispose();
     }
 }

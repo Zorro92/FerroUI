@@ -540,7 +540,7 @@ mod imp {
                 "CoreWindow.KeyDown",
                 &*window,
                 window.add_key_down(Some(&key_event_handler(|_, args| {
-                    uwp_input::log_key(true, args)
+                    with_host(|host| host.on_key(true, args));
                 })))?,
                 ICoreWindow::remove_key_down,
             );
@@ -548,7 +548,7 @@ mod imp {
                 "CoreWindow.KeyUp",
                 &*window,
                 window.add_key_up(Some(&key_event_handler(|_, args| {
-                    uwp_input::log_key(false, args)
+                    with_host(|host| host.on_key(false, args));
                 })))?,
                 ICoreWindow::remove_key_up,
             );
@@ -732,6 +732,18 @@ mod imp {
             ));
             if let Some(lifetime) = self.lifetime() {
                 lifetime.set_scaling(scale);
+            }
+        }
+
+        fn on_key(&self, down: bool, args: Option<&IKeyEventArgs>) {
+            if self.suspended.get() || !self.visible.get() {
+                return;
+            }
+            let top_level_impl = self
+                .lifetime()
+                .and_then(|lifetime| lifetime.top_level_impl());
+            if uwp_input::dispatch_key(down, args, top_level_impl.as_deref()) {
+                self.shut_down(0);
             }
         }
 

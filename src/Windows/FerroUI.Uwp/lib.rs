@@ -47,8 +47,10 @@ pub use app_data::{app_memory_usage, app_memory_usage_limit};
 pub use framework_view::run_app;
 #[cfg(windows)]
 pub use process_end::end_process;
-pub use uwp_input::{gamepad_key, is_gamepad_virtual_key, virtual_keys};
+pub use uwp_input::{
+    gamepad_key, is_gamepad_virtual_key, resolve_key_event, virtual_keys, GamepadState, KeyAction,
+};
 #[cfg(windows)]
-pub use uwp_input::{GamepadPoller, GamepadState};
+pub use uwp_input::GamepadPoller;
 #[cfg(windows)]
 pub use uwp_platform::UwpLifetime;

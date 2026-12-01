@@ -114,6 +114,12 @@ delegate!(
     (sender: Option<&IDisplayInformation>, args: Option<&IInspectable>)
 );
 
+delegate!(
+    /// `EventHandler<Gamepad>`: `Gamepad.GamepadAdded`, `Gamepad.GamepadRemoved`.
+    gamepad_event_handler, EventHandlerGamepad, EventHandlerGamepadImpl,
+    (sender: Option<&IInspectable>, args: Option<&IGamepad>)
+);
+
 /// `DispatchedHandler`: work for `CoreDispatcher.RunAsync`, which may be
 /// made on any thread and runs once on the thread of the dispatcher.
 pub(crate) fn dispatched_handler(
