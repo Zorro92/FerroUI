@@ -79,7 +79,13 @@ jobs:
           mkdir -p .skia-cache "$RUNNER_TEMP/skia-staging"
           ls -la .skia-cache
           echo "SKIA_BINARIES_URL=file://$(cygpath -m "$PWD/.skia-cache")/skia-binaries-{key}.tar.gz" >> "$GITHUB_ENV"
-          echo "BUILD_ARTIFACTSTAGINGDIRECTORY=$(cygpath -m "$RUNNER_TEMP/skia-staging")" >> "$GITHUB_ENV"
+          # The export runs only for a build from source: after an install from the archive it
+          # has no sources to copy and fails the build script.
+          if ls .skia-cache/*.tar.gz >/dev/null 2>&1; then
+            echo "a Skia archive was restored: no export"
+          else
+            echo "BUILD_ARTIFACTSTAGINGDIRECTORY=$(cygpath -m "$RUNNER_TEMP/skia-staging")" >> "$GITHUB_ENV"
+          fi
           clang --version || true
 
       - name: Build the sample (release, static C runtime)
