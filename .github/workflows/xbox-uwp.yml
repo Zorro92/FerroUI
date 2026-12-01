@@ -115,3 +115,82 @@ jobs:
         with:
           path: .skia-cache
           key: skia-static-${{ runner.os }}-${{ hashFiles('external/rust-skia-bindings/Cargo.toml', 'external/rust-skia-bindings/.cargo_vcs_info.json') }}-${{ github.run_id }}
+
+      # The package: the executable, the manifest of the sample with the version of this run
+      # (0.1.<run>.<attempt - 1>: every build installs over the last one) and logos made by a script,
+      # packed with makeappx and signed with a throwaway certificate whose subject is the Publisher of
+      # the manifest (deploy-xbox.sh installs the certificate with the package).
+      - name: Package and sign the MSIX
+        id: package
+        if: ${{ hashFiles('samples/XboxController/Cargo.toml') != '' }}
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'package'
+          New-Item -ItemType Directory -Force $root, out | Out-Null
+          Copy-Item "target/$env:TARGET/release/$env:SAMPLE.exe" $root
+          python scripts/uwp/make-logos.py (Join-Path $root 'Assets')
+          if ($LASTEXITCODE -ne 0) { throw 'the logos were not made' }
+          [xml]$manifest = Get-Content samples/XboxController/AppxManifest.xml
+          $version = "0.1.${{ github.run_number }}.$([int]'${{ github.run_attempt }}' - 1)"
+          $manifest.Package.Identity.Version = $version
+          $manifest.Save((Join-Path $root 'AppxManifest.xml'))
+          "Package identity: $($manifest.Package.Identity.Name), $($manifest.Package.Identity.Publisher), version $version"
+
+          $sdk = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Directory |
+            Where-Object { $_.Name -match '^10\.' -and (Test-Path (Join-Path $_.FullName 'x64\makeappx.exe')) } |
+            Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+          if (-not $sdk) { throw 'makeappx.exe of the Windows SDK was not found' }
+          "Windows SDK tools: $($sdk.Name)"
+          $msix = "out\FerroUI.XboxController_$($version)_x64.msix"
+          & (Join-Path $sdk.FullName 'x64\makeappx.exe') pack /d $root /p $msix /o
+          if ($LASTEXITCODE -ne 0) { throw 'makeappx pack failed' }
+
+          $publisher = $manifest.Package.Identity.Publisher
+          $cert = New-SelfSignedCertificate -Type Custom -Subject $publisher `
+            -KeyUsage DigitalSignature -FriendlyName 'FerroUI Xbox sample' `
+            -CertStoreLocation 'Cert:\CurrentUser\My' -NotAfter (Get-Date).AddYears(1) `
+            -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
+          Export-Certificate -Cert $cert -FilePath out\FerroUI.XboxController.cer | Out-Null
+          & (Join-Path $sdk.FullName 'x64\signtool.exe') sign /fd SHA256 /sha1 $cert.Thumbprint /s My $msix
+          if ($LASTEXITCODE -ne 0) { throw 'signtool sign failed' }
+          Get-ChildItem out | Format-Table Name, Length
+          "msix=$msix" >> $env:GITHUB_OUTPUT
+          "dir=$root" >> $env:GITHUB_OUTPUT
+
+      # Which libraries the executable imports, and the ones an Xbox may not have (opengl32, gdi32,
+      # usp10, fontsub, the desktop C runtime): informative, the console run decides.
+      - name: Import audit
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        shell: pwsh
+        run: ./scripts/uwp/audit-imports.ps1 -PackageDirectory "${{ steps.package.outputs.dir }}" -OutputDirectory out/imports
+
+      # The Windows App Certification Kit, non-blocking: hosted runners may lack it, or the
+      # interactive session it can wait for. Its report goes into the artifact.
+      - name: Windows App Certification Kit (non-blocking)
+        id: wack
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 25
+        shell: pwsh
+        run: ./scripts/uwp/run-wack.ps1 -PackagePath "${{ steps.package.outputs.msix }}" -ReportDirectory out/wack -CertificatePath out/FerroUI.XboxController.cer -TimeoutMinutes 20
+
+      - name: Upload the package, the certificate and the reports
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: xbox-controller-msix
+          path: |
+            out/*.msix
+            out/*.cer
+            out/imports/
+            out/wack/
+          if-no-files-found: error
+
+      # The symbols of the executable, for a crash read back from the console (not in the package).
+      - name: Upload the symbols
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: xbox-controller-pdb
+          path: target/x86_64-pc-windows-msvc/release/xbox_controller.pdb
+          if-no-files-found: warn
