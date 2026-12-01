@@ -2,7 +2,7 @@
 # Saves what is on the screen of the Xbox right now, through Device Portal (docs/porting/uwp-xbox.md,
 # section 5). Adapted from the script of the same name of a sister project.
 #
-#   XBOX_HOST=<console address> scripts/uwp/xbox-screenshot.sh [out.png]
+#   XBOX_HOST=<console address> scripts/uwp/console/xbox-screenshot.sh [out.png]
 #
 # Set XBOX_USER and XBOX_PASS too if Device Portal authentication is turned on in Dev Home.
 set -euo pipefail

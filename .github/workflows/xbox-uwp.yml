@@ -3,15 +3,16 @@ name: Xbox UWP
 # The Xbox proof of concept (docs/porting/uwp-xbox.md): the sample samples/XboxController on the
 # UWP host src/Windows/FerroUI.Uwp, built for x86_64-pc-windows-msvc with the static C runtime,
 # packaged as a signed MSIX for an Xbox Series X|S in Developer Mode. The console run is done by
-# hand with scripts/uwp/deploy-xbox.sh; this workflow only builds, packages and inspects.
+# hand with scripts/uwp/console/deploy-xbox.sh; this workflow only builds, packages and inspects.
 
 on:
   push:
     branches: [xbox-uwp]
-    # A change of the documentation alone builds nothing: nothing the build reads is under docs/ or
-    # in a Markdown file. scripts/uwp/deploy-xbox.sh skips such commits with the same list (its
-    # DOCS_ONLY); keep the two equal.
-    paths-ignore: ['**/*.md', 'docs/**']
+    # A change of the documentation, or of the scripts run against the console by hand
+    # (scripts/uwp/console), alone builds nothing: no step of the build reads them. The scripts of
+    # the steps (scripts/uwp/*.ps1, make-logos.py) still start a run. scripts/uwp/console/deploy-xbox.sh
+    # skips such commits with the same list (its DOCS_ONLY); keep the two equal.
+    paths-ignore: ['**/*.md', 'docs/**', 'scripts/uwp/console/**']
   workflow_dispatch:
 
 concurrency:
@@ -136,7 +137,7 @@ jobs:
       # The package: the executable, the manifest of the sample with the version of this run
       # (0.1.<run>.<attempt - 1>: every build installs over the last one) and logos made by a script,
       # packed with makeappx and signed with a throwaway certificate whose subject is the Publisher of
-      # the manifest (deploy-xbox.sh installs the certificate with the package).
+      # the manifest (scripts/uwp/console/deploy-xbox.sh installs the certificate with the package).
       - name: Package and sign the MSIX
         id: package
         if: ${{ hashFiles('samples/XboxController/Cargo.toml') != '' }}

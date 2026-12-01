@@ -4,9 +4,9 @@
 # 0x8004090a). Dev Mode sign-in needs no password: this only turns on users that are already on the console with
 # AutoSignIn set. It never adds accounts and never prints gamertags or e-mail addresses.
 #
-#   XBOX_HOST=<console address> scripts/uwp/xbox-signin.sh
+#   XBOX_HOST=<console address> scripts/uwp/console/xbox-signin.sh
 #
-# Set XBOX_USER and XBOX_PASS too if Device Portal authentication is turned on in Dev Home. scripts/uwp/deploy-xbox.sh runs this
+# Set XBOX_USER and XBOX_PASS too if Device Portal authentication is turned on in Dev Home. scripts/uwp/console/deploy-xbox.sh runs this
 # before every launch.
 set -euo pipefail
 
