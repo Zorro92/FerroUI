@@ -42,7 +42,9 @@ jobs:
       # The same check stops clang-cl, which compiles Skia from source here ("STL1000: Unexpected
       # compiler version, expected Clang 22 or newer"): clang-cl, and cl, append `_CL_` to every
       # command line. Skia's code does not depend on the version of the compiler the STL expects.
-      _CL_: /D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
+      # The dash form: the shell of the steps (MSYS bash) turns a value that starts with a slash
+      # into a path before the compilers see it.
+      _CL_: -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
       CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
       SAMPLE: xbox-controller
     defaults:
