@@ -98,6 +98,7 @@
     <Setter Property="FocusAdorner">
       <FocusAdornerTemplate>
         <Border Margin="-3"
+                AdornerLayer.IsClipEnabled="False"
                 BorderThickness="2"
                 BorderBrush="{DynamicResource GridViewItemFocusVisualPrimaryBrush}"
                 CornerRadius="{DynamicResource GridViewItemCornerRadius}">

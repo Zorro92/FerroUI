@@ -825,6 +825,10 @@ mod tests {
             .translate_point(ferroui_base::Point::new(0.0, 0.0), &layer)
             .expect("the button is under the layer");
         assert_eq!((place.x, place.y), (offset.m31, offset.m32));
+        // The ring lies outside the button, which clips to its bounds: the adorner is not
+        // clipped by its adorned element (Button.xaml, `AdornerLayer.IsClipEnabled`).
+        assert!(!AdornerLayer::get_is_clip_enabled(&adorner));
+        assert!(adorner.clip().is_none());
         let border = adorner.cast::<Border>().expect("a border");
         assert_eq!(
             Some("IBrush(White)".to_owned()),

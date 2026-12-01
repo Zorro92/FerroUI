@@ -384,7 +384,12 @@ rectangle of 2 px in `SystemControlFocusVisualPrimaryBrush` and an inner one of 
 draws focus visuals in the adorner layer: `Controls/AdornerLayer.xaml` defines the default focus
 adorner with these brushes, and a control theme whose style sets a `FocusVisualMargin` sets its
 own `FocusAdorner` with that margin (`Margin="-3"` for the buttons, `-7,-3,-7,-3` for the check
-box and the radio button). `UseSystemFocusVisuals="False"` (or the always false
+box and the radio button). Such an adorner lies outside its element, which clips to its bounds
+(the default of a templated control), so it sets `AdornerLayer.IsClipEnabled="False"`: with
+clipping on, the clip of the adorned element cut the ring away but for its corners. WinUI draws
+the focus visual outside the element unclipped by it as well; ancestors that clip (a scroll
+viewer) do not clip it either, which only shows for an element scrolled partly out of view.
+`UseSystemFocusVisuals="False"` (or the always false
 `IsApplicationFocusVisualKindReveal`) is `FocusAdorner="{x:Null}"`. The corner radius of the
 focus rectangles is `ControlCornerRadius`; WinUI widens it by the margin, which the gallery
 comparison (section 8.3) checks.

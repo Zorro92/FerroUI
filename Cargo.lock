@@ -8479,6 +8479,7 @@ dependencies = [
  "ferroui-controls",
  "ferroui-fonts-inter",
  "ferroui-harfbuzz",
+ "ferroui-headless",
  "ferroui-markup-xaml",
  "ferroui-skia",
  "ferroui-themes-winui",

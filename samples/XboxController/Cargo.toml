@@ -43,6 +43,10 @@ ferroui-controls = { workspace = true, features = ["testing"] }
 # application uses.
 ferroui-uwp = { workspace = true, default-features = false }
 ferroui-themes-winui = { workspace = true }
+# The pixels of the focus ring (tests/focus_ring.rs): the view rendered by Skia on the headless
+# platform.
+ferroui-headless = { workspace = true }
+ferroui-skia = { workspace = true }
 
 [build-dependencies]
 ferroui-build = { workspace = true }
