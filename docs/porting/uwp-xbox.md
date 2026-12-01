@@ -129,7 +129,7 @@ Added to the workspace: the members `src/Windows/FerroUI.Uwp` and `samples/XboxC
 
 The link (`build.rs`, Windows only): `/APPCONTAINER`, which the certification kit checks, and `/DELAYLOAD` of the desktop libraries the C and C++ parts may import but the host never calls (OpenGL and GDI of the WGL mode and of Skia's native GL interface, Direct3D 9 of ANGLE, Uniscribe, the font subsetter, and what ANGLE's debug and system information code links), so that a library the console lacks stops the process only if it is called.
 
-The workflow `.github/workflows/xbox-uwp.yml` (a push to `xbox-uwp`, or by hand), on `windows-latest`:
+The workflow `.github/workflows/xbox-uwp.yml` (a push to `xbox-uwp`, or by hand), on `windows-latest`. A push that changes documentation alone (`**/*.md`, `docs/**`, which no step of the build reads) starts no run: such a commit has no CI run of its own, and `deploy-xbox.sh` deploys the build of the newest earlier commit that changed anything else (its `DOCS_ONLY` is the same list). A run can always be started by hand. The steps:
 
 1. builds the sample in release for `x86_64-pc-windows-msvc` with the static runtime (Skia from its archive, section 2.3);
 2. packs it with `makeappx` from `AppxManifest.xml` (the version stamped `0.1.<run>.<attempt - 1>`, so that every build installs over the last) and the logos `scripts/uwp/make-logos.py` makes, and signs it with a throwaway certificate whose subject is the manifest's Publisher;
