@@ -31,9 +31,15 @@ mod app {
     use std::time::Duration;
     use xbox_controller::{xbox_controller_view, ControllerState};
 
-    // `compiled_markup`: the table of the units of the theme the build wrote (`build.rs`).
-    ferroui_markup_xaml::include_compiled_xaml!();
-    use compiled_markup::THEME_PARTS_FERROUI_THEMES_WINUI_WINUITHEME as THEME_PARTS;
+    use markup::THEME_PARTS;
+
+    /// `compiled_markup`: the table of the compiled markup the build wrote (`build.rs`). The
+    /// application reads the units of its theme alone; the rest of the generated table is unused.
+    #[allow(dead_code)]
+    mod markup {
+        ferroui_markup_xaml::include_compiled_xaml!();
+        pub(super) use compiled_markup::THEME_PARTS_FERROUI_THEMES_WINUI_WINUITHEME as THEME_PARTS;
+    }
 
     /// The GPU resource cache of Skia: 96 MiB of the 1024 MiB an application has on the console,
     /// CPU and GPU together (docs/porting/uwp-xbox.md, section 6).
