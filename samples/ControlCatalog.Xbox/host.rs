@@ -94,6 +94,7 @@ fn attach_to_catalog() {
             observe_current_page(&view, &nested_for_frame);
         }
     });
+    subscriptions.add(navigated.detach());
     observe_current_page(&view, &nested);
 
     let weak = view.downgrade();
@@ -144,7 +145,6 @@ fn attach_to_catalog() {
         let _ = controlled.exit(Rc::new(move |_| {
             timer.stop();
             subscriptions.dispose();
-            navigated.dispose();
         }));
     }
 }

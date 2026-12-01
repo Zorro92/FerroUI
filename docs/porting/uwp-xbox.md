@@ -262,7 +262,7 @@ resumed. Nested pages include their class name. Sampling neither invalidates
 the view nor polls the controller. Check the reported limit on both packages
 after activation. The system may change it after the initial reading.
 
-Console checks **[Console]**:
+### 8.3 Console checks **[Console]**
 
 1. Deploy both catalog variants alongside the controller sample. Start the plain
    catalog first, verify dark Home draws, and record time to first frame.
