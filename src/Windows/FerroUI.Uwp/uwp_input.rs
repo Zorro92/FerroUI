@@ -1,10 +1,9 @@
-//! The input of the window and the gamepads (docs/porting/uwp-xbox.md,
-//! section 3.6).
+//! The input of the window (docs/porting/uwp-xbox.md, section 3.6).
 //!
-//! On an Xbox the controller arrives twice: as the keys of the window
-//! (`CoreWindow.KeyDown` and `KeyUp`, with the gamepad's virtual keys,
-//! `GamepadA`, `GamepadDPad*`, `GamepadLeftThumbstick*`, `GamepadView`, and
-//! the others) and as the readings of `Windows.Gaming.Input.Gamepad`.
+//! On an Xbox every button of the controller arrives as a key of the window:
+//! `CoreWindow.KeyDown` and `KeyUp` with the gamepad's virtual keys
+//! (`GamepadA`, `GamepadDPad*`, `GamepadLeftThumbstick*`, `GamepadView`, and
+//! the others). The host needs no other source of controller input.
 //!
 //! * **Keys into FerroUI**: each mapped key becomes a `RawKeyEventArgs` with
 //!   `KeyDeviceType::Gamepad`, sent to the input callback of the top-level
@@ -12,26 +11,35 @@
 //!   `KeyboardDevice`. XY focus navigation acts on gamepad keys by default
 //!   (`XYFocus::navigation_modes_property`), so the D-pad and left thumbstick
 //!   move focus through the UI, and A (`Key::Enter`) clicks the focused button.
-//!   Handled keys are marked `Handled` on the `CoreWindow` event args; system
-//!   key auto-repeat is preserved for navigation.
+//!   Handled keys are marked `Handled` on the `CoreWindow` event args. The
+//!   system's auto-repeat moves the focus on while a direction is held; a
+//!   repeated key-down of A (`CorePhysicalKeyStatus.WasKeyDown`) is dropped,
+//!   so holding A clicks once.
 //! * **View button**: `GamepadView` is handled by the host to shut down the
 //!   application cleanly through its lifetime.
-//! * **Gamepad readings**: [`GamepadPoller`] reads `Windows.Gaming.Input.Gamepad`
-//!   (all connected gamepads, ORing their button masks) and subscribes to
-//!   `GamepadAdded` / `GamepadRemoved` so the sample can drive its controller
-//!   diagram and pause polling when no controller is connected.
+//! * **Every key to the application**: after the framework has had it, each
+//!   key event is raised as a [`KeyInput`] by the lifetime
+//!   (`UwpLifetime::key_input`), so that an application can show the
+//!   controller's buttons (the sample's diagram) without polling.
 //!
 //! | Gamepad | Virtual key | Framework key |
 //! | --- | --- | --- |
 //! | D-pad / Left stick | `GamepadDPad*` (203..=206), `GamepadLeftThumbstick*` (211..=214) | `Key::Up`, `Down`, `Left`, `Right` |
-//! | A | `GamepadA` (195) | `Key::Enter` (clicks the focused button) |
+//! | A | `GamepadA` (195) | `Key::Enter` (clicks the focused button; repeats dropped) |
 //! | B | `GamepadB` (196) | `Key::Escape` |
 //! | View | `GamepadView` (208) | none: the host closes the application |
 //!
 //! Keyboard keys go through the tables of the Windows backend without calling
-//! user32's `MapVirtualKey` or `ToUnicodeEx`.
+//! user32's `MapVirtualKey` or `ToUnicodeEx`, with the modifiers the window
+//! reports (`CoreWindow.GetKeyState`).
 
-use ferroui_base::input::{Key, KeyDeviceType, PhysicalKey};
+use ferroui_base::input::raw::{IRawInputEventArgs, RawKeyEventArgs, RawKeyEventType};
+use ferroui_base::input::{
+    IInputDevice, IInputRoot, IKeyboardDevice, Key, KeyDeviceType, PhysicalKey, RawInputModifiers,
+};
+use std::rc::Rc;
+use std::sync::OnceLock;
+use std::time::Instant;
 
 /// The virtual keys of the gamepad (`Windows.System.VirtualKey`).
 pub mod virtual_keys {
@@ -49,6 +57,13 @@ pub mod virtual_keys {
     pub const GAMEPAD_LEFT_THUMBSTICK_DOWN: i32 = 212;
     pub const GAMEPAD_LEFT_THUMBSTICK_RIGHT: i32 = 213;
     pub const GAMEPAD_LEFT_THUMBSTICK_LEFT: i32 = 214;
+
+    /// The modifier keys of the keyboard, whose state `CoreWindow.GetKeyState` reports.
+    pub const SHIFT: i32 = 0x10;
+    pub const CONTROL: i32 = 0x11;
+    pub const MENU: i32 = 0x12;
+    pub const LEFT_WINDOWS: i32 = 0x5B;
+    pub const RIGHT_WINDOWS: i32 = 0x5C;
 }
 
 /// What the host does with a `CoreWindow` key event.
@@ -62,8 +77,25 @@ pub enum KeyAction {
     },
     /// The View button: shut the application down cleanly.
     Shutdown,
+    /// A repeated key-down of A: marked handled and not forwarded, so that
+    /// holding A neither clicks again nor clicks the next focused button.
+    DropRepeat,
     /// Not forwarded to FerroUI (e.g. X, Y, Menu, shoulders, triggers).
     Ignore,
+}
+
+/// A key event of the window, as the lifetime raises it to the application
+/// once the framework has had it (`UwpLifetime::key_input`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyInput {
+    /// The `Windows.System.VirtualKey` of the event.
+    pub virtual_key: i32,
+    /// `KeyDown` (true) or `KeyUp` (false).
+    pub down: bool,
+    /// A key-down of the system's auto-repeat (`WasKeyDown`).
+    pub repeat: bool,
+    /// Whether the framework (or the host) handled it.
+    pub handled: bool,
 }
 
 /// The key of the framework a virtual key of the gamepad becomes (the
@@ -125,11 +157,22 @@ pub(crate) fn keyboard_physical_key(
 }
 
 /// Resolves a `CoreWindow` key event into the action the host should take.
-pub fn resolve_key_event(virtual_key: i32, scan_code: u32, extended: bool) -> KeyAction {
+/// `repeat` is a key-down of the system's auto-repeat (`WasKeyDown`).
+pub fn resolve_key_event(
+    virtual_key: i32,
+    scan_code: u32,
+    extended: bool,
+    repeat: bool,
+) -> KeyAction {
     if virtual_key == virtual_keys::GAMEPAD_VIEW {
         return KeyAction::Shutdown;
     }
     if is_gamepad_virtual_key(virtual_key) {
+        // A clicks on every key-down it gets (`Button::on_key_down`): only the
+        // first of a press goes to the framework. Directions keep repeating.
+        if repeat && virtual_key == virtual_keys::GAMEPAD_A {
+            return KeyAction::DropRepeat;
+        }
         return match gamepad_key(virtual_key) {
             Some(key) => KeyAction::Framework {
                 key,
@@ -151,83 +194,105 @@ pub fn resolve_key_event(virtual_key: i32, scan_code: u32, extended: bool) -> Ke
     }
 }
 
-/// The state of a gamepad: its buttons and its sticks and triggers.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct GamepadState {
-    /// `Windows.Gaming.Input.GamepadButtons` bitmask.
-    pub buttons: u32,
-    pub left_trigger: f64,
-    pub right_trigger: f64,
-    pub left_thumbstick: (f64, f64),
-    pub right_thumbstick: (f64, f64),
+/// The modifiers of a keyboard event from the state of the modifier keys:
+/// `is_down` answers for a virtual key of [`virtual_keys`] (`SHIFT`,
+/// `CONTROL`, `MENU`, `LEFT_WINDOWS`, `RIGHT_WINDOWS`).
+pub fn keyboard_modifiers(is_down: impl Fn(i32) -> bool) -> RawInputModifiers {
+    use virtual_keys::*;
+    let mut modifiers = RawInputModifiers::NONE;
+    if is_down(SHIFT) {
+        modifiers |= RawInputModifiers::SHIFT;
+    }
+    if is_down(CONTROL) {
+        modifiers |= RawInputModifiers::CONTROL;
+    }
+    if is_down(MENU) {
+        modifiers |= RawInputModifiers::ALT;
+    }
+    if is_down(LEFT_WINDOWS) || is_down(RIGHT_WINDOWS) {
+        modifiers |= RawInputModifiers::META;
+    }
+    modifiers
 }
 
-impl GamepadState {
-    // Values of `Windows.Gaming.Input.GamepadButtons`.
-    pub const MENU: u32 = 1;
-    pub const VIEW: u32 = 2;
-    pub const A: u32 = 4;
-    pub const B: u32 = 8;
-    pub const X: u32 = 16;
-    pub const Y: u32 = 32;
-    pub const DPAD_UP: u32 = 64;
-    pub const DPAD_DOWN: u32 = 128;
-    pub const DPAD_LEFT: u32 = 256;
-    pub const DPAD_RIGHT: u32 = 512;
+/// The time of an input event: milliseconds since the first one.
+fn timestamp_ms() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
 
-    pub fn is_pressed(&self, button: u32) -> bool {
-        button != 0 && (self.buttons & button == button)
-    }
+/// Sends the key of a [`KeyAction::Framework`] to the input callback of a
+/// top-level with its input root, through `keyboard`, as the host does with
+/// a key of the window. Returns whether the framework handled it; any other
+/// action sends nothing.
+pub fn send_framework_key(
+    input: &dyn Fn(Rc<dyn IRawInputEventArgs>),
+    input_root: Rc<dyn IInputRoot>,
+    keyboard: Rc<dyn IKeyboardDevice>,
+    down: bool,
+    action: KeyAction,
+    modifiers: RawInputModifiers,
+) -> bool {
+    let KeyAction::Framework {
+        key,
+        physical_key,
+        device_type,
+    } = action
+    else {
+        return false;
+    };
+    let device: Rc<dyn IInputDevice> = keyboard;
+    let event_type = if down {
+        RawKeyEventType::KeyDown
+    } else {
+        RawKeyEventType::KeyUp
+    };
+    let args = Rc::new(RawKeyEventArgs::new(
+        device,
+        timestamp_ms(),
+        input_root,
+        event_type,
+        key,
+        modifiers,
+        physical_key,
+        None,
+        device_type,
+    ));
+    input(args.clone());
+    args.handled()
+}
 
-    /// Combines another gamepad's pressed buttons into this state.
-    pub fn merge_buttons(&mut self, other: &GamepadState) {
-        self.buttons |= other.buttons;
-    }
+/// What a key event of the window asks of the host.
+#[cfg(windows)]
+pub(crate) enum KeyOutcome {
+    /// Nothing more than what was done (no event args, no virtual key).
+    None,
+    /// The View button was pressed: shut the application down.
+    Shutdown,
+    /// The event, for the application (`UwpLifetime::key_input`).
+    Input(KeyInput),
 }
 
 #[cfg(windows)]
 pub(crate) use imp::dispatch_key;
-#[cfg(windows)]
-pub use imp::GamepadPoller;
 
 #[cfg(windows)]
 mod imp {
-    use super::{resolve_key_event, GamepadState, KeyAction};
-    use crate::interop::delegates::gamepad_event_handler;
-    use crate::interop::win_rt::{factory, to_abi};
-    use crate::interop::{
-        EventRegistrationToken, GamepadButtons, ICoreWindowEventArgs, IGamepadStatics,
-        IKeyEventArgs,
+    use super::{
+        keyboard_modifiers, resolve_key_event, send_framework_key, KeyAction, KeyInput, KeyOutcome,
     };
+    use crate::interop::win_rt::to_abi;
+    use crate::interop::{ICoreWindow, ICoreWindowEventArgs, IKeyEventArgs, VirtualKey};
     use crate::uwp_log;
-    use ferroui_base::input::raw::{RawKeyEventArgs, RawKeyEventType};
-    use ferroui_base::input::{IInputDevice, IKeyboardDevice, RawInputModifiers};
+    use ferroui_base::input::{IKeyboardDevice, KeyDeviceType, RawInputModifiers};
     use ferroui_base::{FerroLocator, LocatorExtensions};
     use ferroui_controls::platform::ITopLevelImpl;
     use ferroui_microcom::ComPtr;
     use ferroui_win32::SwapChainTopLevelImpl;
     use std::rc::Rc;
-    use std::sync::{Arc, OnceLock};
-    use std::time::Instant;
 
-    // Verify that the cross-platform bitmask constants match the generated WinRT enum.
-    const _: () = {
-        assert!(GamepadState::MENU == GamepadButtons::Menu.0 as u32);
-        assert!(GamepadState::VIEW == GamepadButtons::View.0 as u32);
-        assert!(GamepadState::A == GamepadButtons::A.0 as u32);
-        assert!(GamepadState::B == GamepadButtons::B.0 as u32);
-        assert!(GamepadState::X == GamepadButtons::X.0 as u32);
-        assert!(GamepadState::Y == GamepadButtons::Y.0 as u32);
-        assert!(GamepadState::DPAD_UP == GamepadButtons::DPadUp.0 as u32);
-        assert!(GamepadState::DPAD_DOWN == GamepadButtons::DPadDown.0 as u32);
-        assert!(GamepadState::DPAD_LEFT == GamepadButtons::DPadLeft.0 as u32);
-        assert!(GamepadState::DPAD_RIGHT == GamepadButtons::DPadRight.0 as u32);
-    };
-
-    fn timestamp_ms() -> u64 {
-        static START: OnceLock<Instant> = OnceLock::new();
-        START.get_or_init(Instant::now).elapsed().as_millis() as u64
-    }
+    /// `CoreVirtualKeyStates.Down`.
+    const KEY_STATE_DOWN: i32 = 1;
 
     fn mark_handled(args: &IKeyEventArgs) {
         if let Ok(event_args) = ComPtr::from_ref(args).cast::<ICoreWindowEventArgs>() {
@@ -235,205 +300,89 @@ mod imp {
         }
     }
 
-    /// Dispatches a `CoreWindow` `KeyDown` or `KeyUp` event into FerroUI.
-    ///
-    /// Returns `true` when the host should shut the application down
-    /// (`GamepadView` on `KeyDown`).
+    /// The modifiers of a keyboard event, from the state of the modifier
+    /// keys the window reports.
+    fn window_modifiers(window: Option<&ICoreWindow>) -> RawInputModifiers {
+        let Some(window) = window else {
+            return RawInputModifiers::NONE;
+        };
+        keyboard_modifiers(|virtual_key| {
+            window
+                .get_key_state(VirtualKey(virtual_key))
+                .is_ok_and(|state| state & KEY_STATE_DOWN != 0)
+        })
+    }
+
+    /// Dispatches a `CoreWindow` `KeyDown` or `KeyUp` event into FerroUI,
+    /// and says what the host does next.
     pub(crate) fn dispatch_key(
         down: bool,
+        window: Option<&ICoreWindow>,
         args: Option<&IKeyEventArgs>,
         top_level_impl: Option<&SwapChainTopLevelImpl>,
-    ) -> bool {
+    ) -> KeyOutcome {
         let Some(args) = args else {
-            return false;
+            return KeyOutcome::None;
         };
         let Ok(virtual_key) = args.virtual_key() else {
-            return false;
+            return KeyOutcome::None;
         };
+        let virtual_key = virtual_key.0;
         let status = args.key_status().ok();
-        let (scan_code, extended) = status.map_or((0, false), |status| {
-            (status.scan_code, status.is_extended_key != 0)
+        let (scan_code, extended, was_key_down) = status.map_or((0, false, false), |status| {
+            (
+                status.scan_code,
+                status.is_extended_key != 0,
+                status.was_key_down != 0,
+            )
         });
+        let repeat = down && was_key_down;
 
-        match resolve_key_event(virtual_key.0, scan_code, extended) {
+        let handled = match resolve_key_event(virtual_key, scan_code, extended, repeat) {
             KeyAction::Shutdown => {
                 mark_handled(args);
                 if down {
                     uwp_log::info("GamepadView pressed: shutting down");
-                    return true;
+                    return KeyOutcome::Shutdown;
                 }
-                false
+                true
+            }
+            KeyAction::DropRepeat => {
+                mark_handled(args);
+                true
             }
             KeyAction::Ignore => false,
-            KeyAction::Framework {
-                key,
-                physical_key,
-                device_type,
-            } => {
-                let Some(top_level_impl) = top_level_impl else {
-                    return false;
-                };
-                let (Some(input), Some(input_root)) =
-                    (top_level_impl.input(), top_level_impl.input_root())
-                else {
-                    return false;
-                };
-                let Some(keyboard): Option<Rc<dyn IKeyboardDevice>> =
-                    FerroLocator::current().get_service::<dyn IKeyboardDevice>()
-                else {
-                    return false;
-                };
-                let keyboard_device: Rc<dyn IInputDevice> = keyboard;
-                let event_type = if down {
-                    RawKeyEventType::KeyDown
-                } else {
-                    RawKeyEventType::KeyUp
-                };
-                let raw_args = Rc::new(RawKeyEventArgs::new(
-                    keyboard_device,
-                    timestamp_ms(),
-                    input_root,
-                    event_type,
-                    key,
-                    RawInputModifiers::NONE,
-                    physical_key,
-                    None,
-                    device_type,
-                ));
-                input(raw_args.clone());
-                if raw_args.handled() {
-                    mark_handled(args);
-                }
-                false
-            }
-        }
-    }
-
-    /// Reads connected gamepads via `Windows.Gaming.Input.Gamepad` and
-    /// optionally subscribes to `GamepadAdded` / `GamepadRemoved` so callers
-    /// can start or stop polling as controllers connect and disconnect.
-    ///
-    /// `Gamepad.Gamepads` fills in a moment after launch; a poll before then
-    /// answers `None`.
-    pub struct GamepadPoller {
-        statics: Option<ComPtr<IGamepadStatics>>,
-        added_token: Option<EventRegistrationToken>,
-        removed_token: Option<EventRegistrationToken>,
-    }
-
-    impl GamepadPoller {
-        pub fn new() -> GamepadPoller {
-            let statics = factory::<IGamepadStatics>("Windows.Gaming.Input.Gamepad")
-                .map_err(|error| {
-                    uwp_log::warn(&format!(
-                        "Windows.Gaming.Input.Gamepad is not available: {error}"
-                    ))
-                })
-                .ok();
-            GamepadPoller {
-                statics,
-                added_token: None,
-                removed_token: None,
-            }
-        }
-
-        /// Creates a poller and invokes `on_changed` whenever a gamepad is
-        /// added or removed. The callback may run on a system thread-pool
-        /// thread; post to the UI dispatcher if updating UI state.
-        pub fn with_change_callback(
-            on_changed: impl Fn() + Send + Sync + 'static,
-        ) -> GamepadPoller {
-            let mut poller = Self::new();
-            let Some(statics) = poller.statics.as_ref() else {
-                return poller;
-            };
-            let on_changed = Arc::new(on_changed);
-            let added_cb = on_changed.clone();
-            match statics.add_gamepad_added(Some(&gamepad_event_handler(move |_, _| {
-                added_cb();
-            }))) {
-                Ok(token) => poller.added_token = Some(token),
-                Err(error) => {
-                    uwp_log::warn(&format!("Gamepad.add_GamepadAdded failed: {error}"));
-                }
-            }
-            match statics.add_gamepad_removed(Some(&gamepad_event_handler(move |_, _| {
-                on_changed();
-            }))) {
-                Ok(token) => poller.removed_token = Some(token),
-                Err(error) => {
-                    uwp_log::warn(&format!("Gamepad.add_GamepadRemoved failed: {error}"));
-                }
-            }
-            poller
-        }
-
-        /// The number of gamepads the system knows.
-        pub fn count(&self) -> u32 {
-            self.statics
-                .as_ref()
-                .and_then(|statics| statics.gamepads().ok().flatten())
-                .and_then(|gamepads| gamepads.size().ok())
-                .unwrap_or(0)
-        }
-
-        /// The combined current reading of all connected gamepads (`None` when
-        /// no gamepad is connected or readable).
-        pub fn poll(&self) -> Option<GamepadState> {
-            let gamepads = self.statics.as_ref()?.gamepads().ok().flatten()?;
-            let count = gamepads.size().ok()?;
-            if count == 0 {
-                return None;
-            }
-            let mut combined: Option<GamepadState> = None;
-            for index in 0..count {
-                let Ok(Some(gamepad)) = gamepads.get_at(index) else {
-                    continue;
-                };
-                let Ok(reading) = gamepad.get_current_reading() else {
-                    continue;
-                };
-                let state = GamepadState {
-                    buttons: reading.buttons.0 as u32,
-                    left_trigger: reading.left_trigger,
-                    right_trigger: reading.right_trigger,
-                    left_thumbstick: (reading.left_thumbstick_x, reading.left_thumbstick_y),
-                    right_thumbstick: (reading.right_thumbstick_x, reading.right_thumbstick_y),
-                };
-                combined = Some(match combined {
-                    None => state,
-                    Some(mut existing) => {
-                        existing.merge_buttons(&state);
-                        existing
-                    }
+            action @ KeyAction::Framework { device_type, .. } => {
+                let target = top_level_impl.and_then(|top_level_impl| {
+                    Some((top_level_impl.input()?, top_level_impl.input_root()?))
                 });
-            }
-            combined
-        }
-    }
-
-    impl Drop for GamepadPoller {
-        fn drop(&mut self) {
-            let Some(statics) = self.statics.as_ref() else {
-                return;
-            };
-            if let Some(token) = self.added_token.take() {
-                if let Err(error) = statics.remove_gamepad_added(token) {
-                    uwp_log::warn(&format!("Gamepad.remove_GamepadAdded failed: {error}"));
+                let keyboard: Option<Rc<dyn IKeyboardDevice>> =
+                    FerroLocator::current().get_service::<dyn IKeyboardDevice>();
+                match (target, keyboard) {
+                    (Some((input, input_root)), Some(keyboard)) => {
+                        let modifiers = if device_type == KeyDeviceType::Keyboard {
+                            window_modifiers(window)
+                        } else {
+                            RawInputModifiers::NONE
+                        };
+                        let handled = send_framework_key(
+                            &*input, input_root, keyboard, down, action, modifiers,
+                        );
+                        if handled {
+                            mark_handled(args);
+                        }
+                        handled
+                    }
+                    _ => false,
                 }
             }
-            if let Some(token) = self.removed_token.take() {
-                if let Err(error) = statics.remove_gamepad_removed(token) {
-                    uwp_log::warn(&format!("Gamepad.remove_GamepadRemoved failed: {error}"));
-                }
-            }
-        }
-    }
-
-    impl Default for GamepadPoller {
-        fn default() -> Self {
-            Self::new()
-        }
+        };
+        KeyOutcome::Input(KeyInput {
+            virtual_key,
+            down,
+            repeat,
+            handled,
+        })
     }
 }
 
@@ -464,14 +413,17 @@ mod tests {
 
     #[test]
     fn resolve_key_event_classifies_gamepad_view_and_keyboard_keys() {
-        assert_eq!(KeyAction::Shutdown, resolve_key_event(GAMEPAD_VIEW, 0, false));
+        assert_eq!(
+            KeyAction::Shutdown,
+            resolve_key_event(GAMEPAD_VIEW, 0, false, false)
+        );
         assert_eq!(
             KeyAction::Framework {
                 key: Key::Up,
                 physical_key: PhysicalKey::None,
                 device_type: KeyDeviceType::Gamepad,
             },
-            resolve_key_event(GAMEPAD_DPAD_UP, 0, false)
+            resolve_key_event(GAMEPAD_DPAD_UP, 0, false, false)
         );
         assert_eq!(
             KeyAction::Framework {
@@ -479,7 +431,7 @@ mod tests {
                 physical_key: PhysicalKey::None,
                 device_type: KeyDeviceType::Gamepad,
             },
-            resolve_key_event(GAMEPAD_LEFT_THUMBSTICK_RIGHT, 0, false)
+            resolve_key_event(GAMEPAD_LEFT_THUMBSTICK_RIGHT, 0, false, false)
         );
         assert_eq!(
             KeyAction::Framework {
@@ -487,7 +439,7 @@ mod tests {
                 physical_key: PhysicalKey::None,
                 device_type: KeyDeviceType::Gamepad,
             },
-            resolve_key_event(GAMEPAD_A, 0, false)
+            resolve_key_event(GAMEPAD_A, 0, false, false)
         );
         assert_eq!(
             KeyAction::Framework {
@@ -495,18 +447,25 @@ mod tests {
                 physical_key: PhysicalKey::None,
                 device_type: KeyDeviceType::Gamepad,
             },
-            resolve_key_event(GAMEPAD_B, 0, false)
+            resolve_key_event(GAMEPAD_B, 0, false, false)
         );
-        assert_eq!(KeyAction::Ignore, resolve_key_event(GAMEPAD_X, 0, false));
-        assert_eq!(KeyAction::Ignore, resolve_key_event(GAMEPAD_Y, 0, false));
-        assert_eq!(KeyAction::Ignore, resolve_key_event(GAMEPAD_MENU, 0, false));
-        assert_eq!(KeyAction::Ignore, resolve_key_event(0, 0, false));
+        assert_eq!(
+            KeyAction::Ignore,
+            resolve_key_event(GAMEPAD_X, 0, false, false)
+        );
+        assert_eq!(
+            KeyAction::Ignore,
+            resolve_key_event(GAMEPAD_Y, 0, false, false)
+        );
+        assert_eq!(
+            KeyAction::Ignore,
+            resolve_key_event(GAMEPAD_MENU, 0, false, false)
+        );
+        assert_eq!(KeyAction::Ignore, resolve_key_event(0, 0, false, false));
 
-        match resolve_key_event(0x0D, 0x1C, false) {
+        match resolve_key_event(0x0D, 0x1C, false, false) {
             KeyAction::Framework {
-                key,
-                device_type,
-                ..
+                key, device_type, ..
             } => {
                 assert_eq!(Key::Enter, key);
                 assert_eq!(KeyDeviceType::Keyboard, device_type);
@@ -540,25 +499,206 @@ mod tests {
     }
 
     #[test]
-    fn gamepad_state_checks_and_merges_buttons() {
-        let mut first = GamepadState {
-            buttons: GamepadState::A | GamepadState::DPAD_UP,
-            ..Default::default()
-        };
-        assert!(first.is_pressed(GamepadState::A));
-        assert!(first.is_pressed(GamepadState::DPAD_UP));
-        assert!(!first.is_pressed(GamepadState::B));
-        assert!(!first.is_pressed(0));
+    fn a_repeated_key_down_of_a_is_dropped_and_directions_repeat() {
+        assert_eq!(
+            KeyAction::DropRepeat,
+            resolve_key_event(GAMEPAD_A, 0, false, true)
+        );
+        assert_eq!(
+            KeyAction::Framework {
+                key: Key::Right,
+                physical_key: PhysicalKey::None,
+                device_type: KeyDeviceType::Gamepad,
+            },
+            resolve_key_event(GAMEPAD_DPAD_RIGHT, 0, false, true)
+        );
+        assert_eq!(
+            KeyAction::Framework {
+                key: Key::Down,
+                physical_key: PhysicalKey::None,
+                device_type: KeyDeviceType::Gamepad,
+            },
+            resolve_key_event(GAMEPAD_LEFT_THUMBSTICK_DOWN, 0, false, true)
+        );
+        // The View button still shuts down; a held B still reaches the framework.
+        assert_eq!(
+            KeyAction::Shutdown,
+            resolve_key_event(GAMEPAD_VIEW, 0, false, true)
+        );
+        assert!(matches!(
+            resolve_key_event(GAMEPAD_B, 0, false, true),
+            KeyAction::Framework {
+                key: Key::Escape,
+                ..
+            }
+        ));
+    }
 
-        let second = GamepadState {
-            buttons: GamepadState::X | GamepadState::MENU,
-            ..Default::default()
-        };
-        first.merge_buttons(&second);
-        assert!(first.is_pressed(GamepadState::A));
-        assert!(first.is_pressed(GamepadState::DPAD_UP));
-        assert!(first.is_pressed(GamepadState::X));
-        assert!(first.is_pressed(GamepadState::MENU));
-        assert!(!first.is_pressed(GamepadState::Y));
+    #[test]
+    fn the_modifiers_of_the_keyboard_come_from_the_state_of_its_modifier_keys() {
+        assert_eq!(RawInputModifiers::NONE, keyboard_modifiers(|_| false));
+        assert_eq!(
+            RawInputModifiers::SHIFT,
+            keyboard_modifiers(|key| key == SHIFT)
+        );
+        assert_eq!(
+            RawInputModifiers::CONTROL | RawInputModifiers::ALT,
+            keyboard_modifiers(|key| key == CONTROL || key == MENU)
+        );
+        assert_eq!(
+            RawInputModifiers::META,
+            keyboard_modifiers(|key| key == RIGHT_WINDOWS)
+        );
+        assert_eq!(
+            RawInputModifiers::META,
+            keyboard_modifiers(|key| key == LEFT_WINDOWS)
+        );
+    }
+
+    /// A top-level of the tests over a mock window, with `content`, and what
+    /// the host needs to send it keys.
+    struct Host {
+        platform_impl: Rc<ferroui_controls::testing::MockWindowImpl>,
+        _top_level: ferroui_base::Ref<ferroui_controls::embedding::EmbeddableControlRoot>,
+    }
+
+    impl Host {
+        fn new(content: &ferroui_base::Ref<ferroui_controls::Control>) -> Host {
+            use ferroui_base::input::InputElement;
+            use ferroui_controls::platform::ITopLevelImpl;
+            let platform_impl = ferroui_controls::testing::MockWindowImpl::window(800.0, 600.0);
+            let top_level_impl: Rc<dyn ITopLevelImpl> = platform_impl.clone();
+            let top_level =
+                ferroui_controls::embedding::EmbeddableControlRoot::with_impl(top_level_impl);
+            top_level.prepare();
+            let scope: ferroui_base::Ref<InputElement> = top_level.clone().upcast();
+            top_level.focus_manager().set_focus_scope(&scope);
+            top_level.set_content(Some(ferroui_controls::Control::boxed(content)));
+            top_level.update_layout();
+            Host {
+                platform_impl,
+                _top_level: top_level,
+            }
+        }
+
+        /// A key event of the window as the host handles it: `was_key_down`
+        /// is the `WasKeyDown` of its status.
+        fn key(&self, virtual_key: i32, down: bool, was_key_down: bool) {
+            use ferroui_base::{FerroLocator, LocatorExtensions};
+            use ferroui_controls::platform::ITopLevelImpl;
+            let action = resolve_key_event(virtual_key, 0, false, down && was_key_down);
+            let input = self.platform_impl.input().expect("the input callback");
+            let input_root = self.platform_impl.input_root().expect("the input root");
+            let keyboard = FerroLocator::current()
+                .get_service::<dyn IKeyboardDevice>()
+                .expect("the keyboard device");
+            send_framework_key(
+                &*input,
+                input_root,
+                keyboard,
+                down,
+                action,
+                RawInputModifiers::NONE,
+            );
+        }
+    }
+
+    fn start() -> ferroui_controls::testing::UnitTestApplicationScope {
+        use ferroui_controls::testing::{TestServices, UnitTestApplication};
+        UnitTestApplication::start(
+            TestServices::focusable_window()
+                .with_render_interface(
+                    ferroui_base::rendering::testing::MockPlatformRenderInterface::new(
+                        Default::default(),
+                    ),
+                )
+                .with_font_manager_impl(
+                    ferroui_base::media::fonts::testing::TestFontManagerImpl::headless(),
+                )
+                .with_text_shaper_impl(Rc::new(
+                    ferroui_base::media::text_formatting::testing::TestTextShaperImpl::new(),
+                )),
+        )
+    }
+
+    #[test]
+    fn holding_a_clicks_the_focused_button_once() {
+        use ferroui_base::input::{KeyModifiers, NavigationMethod};
+        use ferroui_controls::{Button, Control, StackPanel};
+        use std::cell::Cell;
+
+        let _app = start();
+        let first = Button::new();
+        let second = Button::new();
+        for button in [&first, &second] {
+            button.set_width(100.0);
+            button.set_height(40.0);
+        }
+        let clicks = Rc::new(Cell::new((0, 0)));
+        {
+            let first_clicks = clicks.clone();
+            first.click(move |_, _| {
+                first_clicks.set((first_clicks.get().0 + 1, first_clicks.get().1))
+            });
+            let second_clicks = clicks.clone();
+            second.click(move |_, _| {
+                second_clicks.set((second_clicks.get().0, second_clicks.get().1 + 1))
+            });
+        }
+        let panel = StackPanel::new();
+        panel.children().add(first.clone().upcast::<Control>());
+        panel.children().add(second.clone().upcast::<Control>());
+        let panel: ferroui_base::Ref<Control> = panel.upcast();
+        let host = Host::new(&panel);
+        assert!(first.focus_with(NavigationMethod::Directional, KeyModifiers::NONE));
+
+        // Down, the system's repeats while A is held, up: one click.
+        host.key(GAMEPAD_A, true, false);
+        host.key(GAMEPAD_A, true, true);
+        host.key(GAMEPAD_A, true, true);
+        assert_eq!((1, 0), clicks.get());
+        // Focus moving on while A is still held clicks nothing else.
+        host.key(GAMEPAD_DPAD_DOWN, true, false);
+        assert!(
+            second.is_focused(),
+            "the D-pad moves the focus while A is held"
+        );
+        host.key(GAMEPAD_A, true, true);
+        host.key(GAMEPAD_DPAD_DOWN, false, true);
+        host.key(GAMEPAD_A, false, true);
+        assert_eq!((1, 0), clicks.get());
+
+        // A new press clicks again.
+        host.key(GAMEPAD_A, true, false);
+        host.key(GAMEPAD_A, false, true);
+        assert_eq!((1, 1), clicks.get());
+    }
+
+    #[test]
+    fn a_held_direction_keeps_moving_the_focus() {
+        use ferroui_base::input::{KeyModifiers, NavigationMethod};
+        use ferroui_controls::{Button, Control, StackPanel};
+
+        let _app = start();
+        let buttons: Vec<_> = (0..3)
+            .map(|_| {
+                let button = Button::new();
+                button.set_width(100.0);
+                button.set_height(40.0);
+                button
+            })
+            .collect();
+        let panel = StackPanel::new();
+        for button in &buttons {
+            panel.children().add(button.clone().upcast::<Control>());
+        }
+        let panel: ferroui_base::Ref<Control> = panel.upcast();
+        let host = Host::new(&panel);
+        assert!(buttons[0].focus_with(NavigationMethod::Directional, KeyModifiers::NONE));
+
+        host.key(GAMEPAD_DPAD_DOWN, true, false);
+        host.key(GAMEPAD_DPAD_DOWN, true, true);
+        assert!(buttons[2].is_focused(), "the repeat of the D-pad moves on");
+        host.key(GAMEPAD_DPAD_DOWN, false, true);
     }
 }

@@ -48,9 +48,8 @@ pub use framework_view::run_app;
 #[cfg(windows)]
 pub use process_end::end_process;
 pub use uwp_input::{
-    gamepad_key, is_gamepad_virtual_key, resolve_key_event, virtual_keys, GamepadState, KeyAction,
+    gamepad_key, is_gamepad_virtual_key, keyboard_modifiers, resolve_key_event, send_framework_key,
+    virtual_keys, KeyAction, KeyInput,
 };
-#[cfg(windows)]
-pub use uwp_input::GamepadPoller;
 #[cfg(windows)]
 pub use uwp_platform::UwpLifetime;

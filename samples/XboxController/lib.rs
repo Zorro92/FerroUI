@@ -2,13 +2,15 @@
 //! controller drawn with shapes, a 3 by 3 grid of nine buttons, and a line with the last input and
 //! the memory of the application (docs/porting/uwp-xbox.md, section 4).
 //!
-//! Every part of the controller has a pressed state, a signal of [`ControllerState`]: milestone 2
-//! sets them from the input of the gamepad. The layout is for a window of 1920 by 1080 effective
-//! pixels with a TV-safe margin of 5 % on each side.
+//! Every part of the controller has a pressed state, a signal of [`ControllerState`], which the
+//! key events of the window set ([`ControllerState::on_key`]): on an Xbox every button of the
+//! controller arrives as a key with its own virtual key. The layout is for a window of 1920 by
+//! 1080 effective pixels with a TV-safe margin of 5 % on each side.
 
 use ferroui_base::input::{KeyModifiers, NavigationMethod};
 use ferroui_base::layout::{HorizontalAlignment, VerticalAlignment};
 use ferroui_base::media::{FontWeight, TextAlignment};
+use ferroui_controls::primitives::UniformGrid;
 use ferroui_controls::Button;
 use ferroui_view::prelude::*;
 
@@ -20,18 +22,24 @@ pub const DESIGN_HEIGHT: f64 = 1080.0;
 pub const SAFE_MARGIN_X: f64 = DESIGN_WIDTH * 0.05;
 pub const SAFE_MARGIN_Y: f64 = DESIGN_HEIGHT * 0.05;
 
-/// `Windows.Gaming.Input.GamepadButtons` bit flags for the parts shown on the diagram.
-pub mod gamepad_buttons {
-    pub const MENU: u32 = 1;
-    pub const VIEW: u32 = 2;
-    pub const A: u32 = 4;
-    pub const B: u32 = 8;
-    pub const X: u32 = 16;
-    pub const Y: u32 = 32;
-    pub const DPAD_UP: u32 = 64;
-    pub const DPAD_DOWN: u32 = 128;
-    pub const DPAD_LEFT: u32 = 256;
-    pub const DPAD_RIGHT: u32 = 512;
+/// The virtual keys of the controller (`Windows.System.VirtualKey`), as the window reports them
+/// (the same values as `ferroui_uwp::virtual_keys`, which this view, built on every host, does not
+/// depend on).
+pub mod virtual_keys {
+    pub const GAMEPAD_A: i32 = 195;
+    pub const GAMEPAD_B: i32 = 196;
+    pub const GAMEPAD_X: i32 = 197;
+    pub const GAMEPAD_Y: i32 = 198;
+    pub const GAMEPAD_DPAD_UP: i32 = 203;
+    pub const GAMEPAD_DPAD_DOWN: i32 = 204;
+    pub const GAMEPAD_DPAD_LEFT: i32 = 205;
+    pub const GAMEPAD_DPAD_RIGHT: i32 = 206;
+    pub const GAMEPAD_MENU: i32 = 207;
+    pub const GAMEPAD_VIEW: i32 = 208;
+    pub const GAMEPAD_LEFT_THUMBSTICK_UP: i32 = 211;
+    pub const GAMEPAD_LEFT_THUMBSTICK_DOWN: i32 = 212;
+    pub const GAMEPAD_LEFT_THUMBSTICK_RIGHT: i32 = 213;
+    pub const GAMEPAD_LEFT_THUMBSTICK_LEFT: i32 = 214;
 }
 
 /// A part of the controller that the diagram shows pressed.
@@ -63,19 +71,20 @@ impl ControllerButton {
         ControllerButton::Menu,
     ];
 
-    /// The `Windows.Gaming.Input.GamepadButtons` bit for this part.
-    pub const fn gamepad_bit(self) -> u32 {
+    /// The virtual key of this part.
+    pub const fn virtual_key(self) -> i32 {
+        use virtual_keys::*;
         match self {
-            ControllerButton::DPadUp => gamepad_buttons::DPAD_UP,
-            ControllerButton::DPadDown => gamepad_buttons::DPAD_DOWN,
-            ControllerButton::DPadLeft => gamepad_buttons::DPAD_LEFT,
-            ControllerButton::DPadRight => gamepad_buttons::DPAD_RIGHT,
-            ControllerButton::A => gamepad_buttons::A,
-            ControllerButton::B => gamepad_buttons::B,
-            ControllerButton::X => gamepad_buttons::X,
-            ControllerButton::Y => gamepad_buttons::Y,
-            ControllerButton::View => gamepad_buttons::VIEW,
-            ControllerButton::Menu => gamepad_buttons::MENU,
+            ControllerButton::DPadUp => GAMEPAD_DPAD_UP,
+            ControllerButton::DPadDown => GAMEPAD_DPAD_DOWN,
+            ControllerButton::DPadLeft => GAMEPAD_DPAD_LEFT,
+            ControllerButton::DPadRight => GAMEPAD_DPAD_RIGHT,
+            ControllerButton::A => GAMEPAD_A,
+            ControllerButton::B => GAMEPAD_B,
+            ControllerButton::X => GAMEPAD_X,
+            ControllerButton::Y => GAMEPAD_Y,
+            ControllerButton::View => GAMEPAD_VIEW,
+            ControllerButton::Menu => GAMEPAD_MENU,
         }
     }
 
@@ -92,6 +101,46 @@ impl ControllerButton {
             ControllerButton::Y => "Y",
             ControllerButton::View => "View",
             ControllerButton::Menu => "Menu",
+        }
+    }
+}
+
+/// An input of the controller the line of the last input names: a part of the diagram, or a
+/// direction of the left thumbstick (which moves the focus and has no part on the diagram).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ControllerInput {
+    Button(ControllerButton),
+    LeftStickUp,
+    LeftStickDown,
+    LeftStickLeft,
+    LeftStickRight,
+}
+
+impl ControllerInput {
+    /// The input of a virtual key of the controller; `None` for the other keys.
+    pub fn from_virtual_key(virtual_key: i32) -> Option<ControllerInput> {
+        use virtual_keys::*;
+        Some(match virtual_key {
+            GAMEPAD_LEFT_THUMBSTICK_UP => ControllerInput::LeftStickUp,
+            GAMEPAD_LEFT_THUMBSTICK_DOWN => ControllerInput::LeftStickDown,
+            GAMEPAD_LEFT_THUMBSTICK_LEFT => ControllerInput::LeftStickLeft,
+            GAMEPAD_LEFT_THUMBSTICK_RIGHT => ControllerInput::LeftStickRight,
+            _ => ControllerInput::Button(
+                ControllerButton::ALL
+                    .into_iter()
+                    .find(|button| button.virtual_key() == virtual_key)?,
+            ),
+        })
+    }
+
+    /// What the line of the last input shows.
+    pub fn label(self) -> &'static str {
+        match self {
+            ControllerInput::Button(button) => button.label(),
+            ControllerInput::LeftStickUp => "Left stick up",
+            ControllerInput::LeftStickDown => "Left stick down",
+            ControllerInput::LeftStickLeft => "Left stick left",
+            ControllerInput::LeftStickRight => "Left stick right",
         }
     }
 }
@@ -114,10 +163,14 @@ pub struct ControllerState {
     pub last_input: Signal<Option<String>>,
     /// The memory the application uses, in mebibytes, once it has been read.
     pub memory_mib: Signal<Option<u64>>,
-    /// Set when `on_click` (from `CoreWindow.KeyDown(GamepadA)`) runs before the
-    /// next gamepad poll observes the A button transition, so the poll does not
-    /// overwrite `"A → button N"` with `"A"`.
-    a_click_pending: Signal<bool>,
+    /// A button of the grid was clicked during the key event being handled: the framework has
+    /// the key before [`on_key`](Self::on_key), so the key-down of A that clicked keeps
+    /// `A → button N` rather than `A`. Every key event clears it.
+    click_in_event: Signal<bool>,
+    /// The button that takes the focus at start ([`focus_initial_button`](Self::focus_initial_button)).
+    initial_button: NodeRef<Button>,
+    /// The grid of the buttons.
+    buttons: NodeRef<UniformGrid>,
 }
 
 impl ControllerState {
@@ -135,7 +188,9 @@ impl ControllerState {
             menu: signal(false),
             last_input: signal(None),
             memory_mib: signal(None),
-            a_click_pending: signal(false),
+            click_in_event: signal(false),
+            initial_button: NodeRef::new(),
+            buttons: NodeRef::new(),
         }
     }
 
@@ -155,46 +210,62 @@ impl ControllerState {
         }
     }
 
-    /// Sets the pressed state of a part; a rising edge (release -> press) updates
-    /// `last_input` without triggering extra updates while held.
+    /// Sets the pressed state of a part, and on a press names it as the last input.
     pub fn set_pressed(&self, button: ControllerButton, pressed: bool) {
-        let was_pressed = self.pressed(button).get_untracked();
         self.pressed(button).set_if_changed(pressed);
-        if pressed && !was_pressed {
-            if button == ControllerButton::A && self.a_click_pending.get_untracked() {
-                self.a_click_pending.set(false);
-            } else {
-                self.a_click_pending.set(false);
-                self.last_input.set(Some(button.label().to_owned()));
-            }
-        } else if !pressed && button == ControllerButton::A {
-            self.a_click_pending.set(false);
+        if pressed {
+            self.last_input.set(Some(button.label().to_owned()));
         }
     }
 
-    /// Records a click on grid button `number` (triggered by A / Enter).
+    /// Records a click on grid button `number` (A on the focused button, or Enter).
     pub fn record_button_click(&self, number: usize) {
-        if !self.a.get_untracked() {
-            self.a_click_pending.set(true);
-        }
+        self.click_in_event.set_if_changed(true);
         self.last_input.set(Some(format!("A → button {number}")));
     }
 
-    /// Updates every part's pressed state from a `Windows.Gaming.Input.GamepadButtons`
-    /// bitmask. Only changed signals fire, avoiding unnecessary redraws.
-    pub fn apply_gamepad_buttons(&self, buttons: u32) {
-        for button in ControllerButton::ALL {
-            let bit = button.gamepad_bit();
-            self.set_pressed(button, (buttons & bit) == bit);
+    /// A key event of the window, after the framework has had it: `repeat` is a key-down of the
+    /// system's auto-repeat. Sets the pressed state of the part of the diagram the key is, and
+    /// the last input once per press; the key-down of A that clicked a button keeps the name of
+    /// the button. Every other key leaves the parts of the diagram as they are.
+    pub fn on_key(&self, virtual_key: i32, down: bool, repeat: bool) {
+        let clicked = self.click_in_event.get_untracked();
+        self.click_in_event.set_if_changed(false);
+        let Some(input) = ControllerInput::from_virtual_key(virtual_key) else {
+            return;
+        };
+        if let ControllerInput::Button(button) = input {
+            self.pressed(button).set_if_changed(down);
+        }
+        let clicked_by_this_key = clicked && input == ControllerInput::Button(ControllerButton::A);
+        if down && !repeat && !clicked_by_this_key {
+            self.last_input.set(Some(input.label().to_owned()));
         }
     }
 
-    /// Clears every part's pressed state (e.g. on controller disconnect or suspend).
+    /// Clears every part's pressed state: the window lost the input (deactivated, hidden or
+    /// suspended), and a key that is down may never report its key-up.
     pub fn clear_pressed(&self) {
-        self.a_click_pending.set(false);
+        self.click_in_event.set_if_changed(false);
         for button in ControllerButton::ALL {
             self.pressed(button).set_if_changed(false);
         }
+    }
+
+    /// Gives button 5 the focus as from the controller, so that its focus visual shows, unless
+    /// a button of the grid has it already. The application calls it once the window has the
+    /// input (docs/porting/uwp-xbox.md, section 3.6). Returns whether a button has the focus.
+    pub fn focus_initial_button(&self) -> bool {
+        if self
+            .buttons
+            .get_untracked()
+            .is_some_and(|grid| grid.is_keyboard_focus_within())
+        {
+            return true;
+        }
+        self.initial_button.get_untracked().is_some_and(|button| {
+            button.focus_with(NavigationMethod::Directional, KeyModifiers::NONE)
+        })
     }
 }
 
@@ -362,12 +433,12 @@ pub fn controller_diagram(state: ControllerState) -> Element {
         .into()
 }
 
-/// The grid of the nine buttons, 1 to 9; button 5 takes the focus when it is loaded, as from the
-/// keyboard, so that its focus rectangle shows.
+/// The grid of the nine buttons, 1 to 9; button 5 is the one that takes the focus at start
+/// ([`ControllerState::focus_initial_button`]).
 pub fn button_grid(state: ControllerState) -> Element {
-    let center = NodeRef::<Button>::new();
     uniform_grid()
         .name("Buttons")
+        .node_ref(state.buttons)
         .rows(3)
         .columns(3)
         .horizontal_alignment(HorizontalAlignment::Center)
@@ -386,17 +457,7 @@ pub fn button_grid(state: ControllerState) -> Element {
                         .content(number.to_string())
                         .on_click(move |_| state.record_button_click(number));
                     if number == 5 {
-                        button
-                            .node_ref(center)
-                            .on_loaded(move |_| {
-                                if let Some(button) = center.get_untracked() {
-                                    button.focus_with(
-                                        NavigationMethod::Directional,
-                                        KeyModifiers::NONE,
-                                    );
-                                }
-                            })
-                            .into()
+                        button.node_ref(state.initial_button).into()
                     } else {
                         button.into()
                     }
@@ -575,183 +636,282 @@ mod tests {
     }
 
     #[test]
-    fn gamepad_reading_maps_every_button_and_clears_on_disconnect() {
+    fn every_key_of_the_controller_sets_its_part_and_the_last_input() {
         let state = ControllerState::new();
         for button in ControllerButton::ALL {
-            state.apply_gamepad_buttons(button.gamepad_bit());
+            state.on_key(button.virtual_key(), true, false);
             for other in ControllerButton::ALL {
                 assert_eq!(
                     other == button,
                     state.pressed(other).get_untracked(),
-                    "while {button:?} is pressed, {other:?} mismatch"
+                    "while {button:?} is down, {other:?} mismatch"
                 );
             }
             assert_eq!(
                 Some(button.label().to_owned()),
                 state.last_input.get_untracked()
             );
+            state.on_key(button.virtual_key(), false, false);
+            assert!(!state.pressed(button).get_untracked());
         }
 
-        // Simultaneous buttons light up together; holding them does not overwrite last_input.
-        state.apply_gamepad_buttons(gamepad_buttons::X | gamepad_buttons::Y);
-        assert!(state.x.get_untracked());
-        assert!(state.y.get_untracked());
-        assert!(!state.a.get_untracked());
+        // Two at once light up together; a repeat while held does not rename the last input.
+        state.on_key(virtual_keys::GAMEPAD_X, true, false);
+        state.on_key(virtual_keys::GAMEPAD_Y, true, false);
+        assert!(state.x.get_untracked() && state.y.get_untracked());
         state.last_input.set(Some("sentinel".to_owned()));
-        state.apply_gamepad_buttons(gamepad_buttons::X | gamepad_buttons::Y);
-        assert_eq!(Some("sentinel".to_owned()), state.last_input.get_untracked());
+        state.on_key(virtual_keys::GAMEPAD_X, true, true);
+        assert_eq!(
+            Some("sentinel".to_owned()),
+            state.last_input.get_untracked()
+        );
 
-        // Disconnecting clears all pressed states without wiping last_input.
+        // Losing the input clears every part without renaming the last input.
         state.clear_pressed();
         for button in ControllerButton::ALL {
             assert!(!state.pressed(button).get_untracked());
         }
-        assert_eq!(Some("sentinel".to_owned()), state.last_input.get_untracked());
+        assert_eq!(
+            Some("sentinel".to_owned()),
+            state.last_input.get_untracked()
+        );
+
+        // The left stick has no part, but is an input; other keys are neither.
+        state.on_key(virtual_keys::GAMEPAD_LEFT_THUMBSTICK_LEFT, true, false);
+        assert_eq!(
+            Some("Left stick left".to_owned()),
+            state.last_input.get_untracked()
+        );
+        state.on_key(0x41, true, false);
+        assert_eq!(
+            Some("Left stick left".to_owned()),
+            state.last_input.get_untracked()
+        );
+    }
+
+    /// The view mounted in a top-level over a mock window, under the WinUI theme in its dark
+    /// variant (the application's), with the host's own key mapping.
+    struct Mounted {
+        _app: ferroui_controls::testing::UnitTestApplicationScope,
+        owner: Owner,
+        root: ferroui_base::Ref<ferroui_controls::Control>,
+        state: ControllerState,
+        platform_impl: std::rc::Rc<ferroui_controls::testing::MockWindowImpl>,
+        top_level: ferroui_base::Ref<ferroui_controls::embedding::EmbeddableControlRoot>,
+    }
+
+    impl Mounted {
+        fn new() -> Mounted {
+            use ferroui_base::input::InputElement;
+            use ferroui_base::styling::ThemeVariant;
+            use ferroui_base::threading::Dispatcher;
+            use ferroui_controls::embedding::EmbeddableControlRoot;
+            use ferroui_controls::platform::ITopLevelImpl;
+            use ferroui_controls::testing::{MockWindowImpl, TestServices, UnitTestApplication};
+            use ferroui_controls::Control;
+            use std::rc::Rc;
+
+            let app = UnitTestApplication::start(
+                TestServices::focusable_window()
+                    .with_render_interface(
+                        ferroui_base::rendering::testing::MockPlatformRenderInterface::new(
+                            Default::default(),
+                        ),
+                    )
+                    .with_font_manager_impl(
+                        ferroui_base::media::fonts::testing::TestFontManagerImpl::headless(),
+                    )
+                    .with_text_shaper_impl(Rc::new(
+                        ferroui_base::media::text_formatting::testing::TestTextShaperImpl::new(),
+                    ))
+                    .with_theme(|| ferroui_themes_winui::WinUITheme::new().as_style()),
+            );
+
+            // As the host's lifetime makes its root (uwp_platform.rs, `ensure_top_level`).
+            let platform_impl = MockWindowImpl::window(DESIGN_WIDTH, DESIGN_HEIGHT);
+            let top_level_impl: Rc<dyn ITopLevelImpl> = platform_impl.clone();
+            let top_level = EmbeddableControlRoot::with_impl(top_level_impl);
+            top_level.set_requested_theme_variant(Some(ThemeVariant::dark()));
+            top_level.prepare();
+            top_level.start_rendering();
+            let scope: ferroui_base::Ref<InputElement> = top_level.clone().upcast();
+            top_level.focus_manager().set_focus_scope(&scope);
+
+            let owner = Owner::new_root();
+            let (root, state) = owner.with(|| {
+                let state = ControllerState::new();
+                (xbox_controller_view(state).mount(), state)
+            });
+            top_level.set_content(Some(Control::boxed(&root)));
+            Dispatcher::ui_thread().run_jobs(None);
+            Mounted {
+                _app: app,
+                owner,
+                root,
+                state,
+                platform_impl,
+                top_level,
+            }
+        }
+
+        /// A key event of the window as the host handles it (`dispatch_key` of
+        /// `ferroui-uwp`), then as the application gets it (`UwpLifetime::key_input`).
+        fn key(&self, virtual_key: i32, down: bool, was_key_down: bool) {
+            use ferroui_base::input::{IKeyboardDevice, RawInputModifiers};
+            use ferroui_base::{FerroLocator, LocatorExtensions};
+            use ferroui_controls::platform::ITopLevelImpl;
+            let repeat = down && was_key_down;
+            let action = ferroui_uwp::resolve_key_event(virtual_key, 0, false, repeat);
+            let input = self.platform_impl.input().expect("the input callback");
+            let input_root = self.platform_impl.input_root().expect("the input root");
+            let keyboard = FerroLocator::current()
+                .get_service::<dyn IKeyboardDevice>()
+                .expect("the keyboard device");
+            ferroui_uwp::send_framework_key(
+                &*input,
+                input_root,
+                keyboard,
+                down,
+                action,
+                RawInputModifiers::NONE,
+            );
+            self.state.on_key(virtual_key, down, repeat);
+        }
+
+        fn press(&self, virtual_key: i32) {
+            self.key(virtual_key, true, false);
+            self.key(virtual_key, false, true);
+        }
+
+        fn status(&self) -> Option<String> {
+            find::<ferroui_controls::TextBlock>(&self.root, "Status").text()
+        }
+    }
+
+    impl Drop for Mounted {
+        fn drop(&mut self) {
+            self.owner.dispose();
+        }
     }
 
     #[test]
-    fn button_click_and_a_poll_preserve_clicked_button_in_either_order() {
-        let state = ControllerState::new();
-
-        // Ordering 1: KeyDown(GamepadA) clicks button before poller sees A.
-        state.record_button_click(5);
-        assert_eq!(
-            Some("A → button 5".to_owned()),
-            state.last_input.get_untracked()
-        );
-        state.apply_gamepad_buttons(gamepad_buttons::A);
-        assert!(state.a.get_untracked());
-        assert_eq!(
-            Some("A → button 5".to_owned()),
-            state.last_input.get_untracked()
-        );
-        state.apply_gamepad_buttons(0);
-        assert!(!state.a.get_untracked());
-
-        // Ordering 2: Poller sees A before KeyDown(GamepadA) clicks button.
-        state.apply_gamepad_buttons(gamepad_buttons::A);
-        assert_eq!(Some("A".to_owned()), state.last_input.get_untracked());
-        state.record_button_click(6);
-        assert_eq!(
-            Some("A → button 6".to_owned()),
-            state.last_input.get_untracked()
-        );
-        state.apply_gamepad_buttons(0);
-
-        // A pressed with no click shows "A".
-        state.apply_gamepad_buttons(gamepad_buttons::A);
-        assert_eq!(Some("A".to_owned()), state.last_input.get_untracked());
-    }
-
-    #[test]
-    fn initial_focus_shows_adorner_and_gamepad_dpad_and_a_navigate_and_click() {
-        use ferroui_base::input::raw::{RawKeyEventArgs, RawKeyEventType};
-        use ferroui_base::input::{
-            IInputDevice, IKeyboardDevice, InputElement, Key, KeyDeviceType, PhysicalKey,
-            RawInputModifiers,
-        };
+    fn the_initial_focus_shows_the_focus_visual_of_the_theme() {
         use ferroui_base::layout::ILayoutManager;
-        use ferroui_base::threading::Dispatcher;
-        use ferroui_base::{FerroLocator, LocatorExtensions, Ref};
-        use ferroui_controls::embedding::EmbeddableControlRoot;
-        use ferroui_controls::platform::ITopLevelImpl;
         use ferroui_controls::primitives::AdornerLayer;
-        use ferroui_controls::templates::{FuncTemplate, ITemplateOf};
-        use ferroui_controls::testing::{MockWindowImpl, TestServices, UnitTestApplication};
-        use ferroui_controls::{Border, Control, TextBlock};
-        use std::rc::Rc;
+        use ferroui_controls::Border;
 
-        let renderer =
-            ferroui_base::rendering::testing::MockPlatformRenderInterface::new(Default::default());
-        let font_manager =
-            ferroui_base::media::fonts::testing::TestFontManagerImpl::headless();
-        let text_shaper = Rc::new(
-            ferroui_base::media::text_formatting::testing::TestTextShaperImpl::new(),
+        let view = Mounted::new();
+        let button5 = find::<Button>(&view.root, "Button5");
+        assert!(
+            !button5.is_focused(),
+            "the focus waits for the window's input"
         );
-        let _app = UnitTestApplication::start(
-            TestServices::focusable_window()
-                .with_render_interface(renderer)
-                .with_font_manager_impl(font_manager)
-                .with_text_shaper_impl(text_shaper),
-        );
-
-        let platform_impl = MockWindowImpl::window(DESIGN_WIDTH, DESIGN_HEIGHT);
-        let top_level_impl: Rc<dyn ITopLevelImpl> = platform_impl.clone();
-        let top_level = EmbeddableControlRoot::with_impl(top_level_impl);
-        top_level.prepare();
-        let scope: Ref<InputElement> = top_level.clone().upcast();
-        top_level.focus_manager().set_focus_scope(&scope);
-
-        let owner = Owner::new_root();
-        let (root, _state) = owner.with(|| {
-            let state = ControllerState::new();
-            (xbox_controller_view(state).mount(), state)
-        });
-        // Give Button5 a focus adorner template (WinUITheme's Button.xaml provides this at runtime),
-        // without pre-creating AdornerLayer, matching the real UWP startup order.
-        let button5 = find::<Button>(&root, "Button5");
-        let template: Rc<dyn ITemplateOf<Option<Ref<Control>>>> =
-            FuncTemplate::new(|| Some(Border::new().upcast()));
-        button5.set_focus_adorner(Some(template));
-
-        top_level.set_content(Some(Control::boxed(&root)));
-        top_level.layout_manager().execute_layout_pass();
-        Dispatcher::ui_thread().run_jobs(None);
-        top_level.layout_manager().execute_layout_pass();
+        assert!(view.state.focus_initial_button());
+        view.top_level.layout_manager().execute_layout_pass();
 
         assert!(button5.is_focused(), "Button 5 should be focused at start");
-        assert!(
-            button5.classes().contains(":focus-visible"),
-            "Button 5 should have :focus-visible at start"
-        );
-        let adorner_layer = AdornerLayer::get_adorner_layer(&button5).expect("adorner layer");
+        assert!(button5.classes().contains(":focus-visible"));
+        let layer = AdornerLayer::get_adorner_layer(&button5).expect("adorner layer");
+        assert_eq!(1, layer.children().count(), "the focus adorner of Button 5");
+        let adorner = layer.children().get(0);
+        // The theme's focus visual (Button.xaml, FocusVisualMargin -3) around the button, at
+        // the button's place in the layer, in the dark variant's white.
+        assert_eq!(button5.bounds().width + 6.0, adorner.bounds().width);
+        let offset = adorner
+            .render_transform()
+            .map(|transform| transform.value())
+            .expect("the adorner follows the button");
+        let place = button5
+            .translate_point(ferroui_base::Point::new(0.0, 0.0), &layer)
+            .expect("the button is under the layer");
+        assert_eq!((place.x, place.y), (offset.m31, offset.m32));
+        let border = adorner.cast::<Border>().expect("a border");
         assert_eq!(
-            1,
-            adorner_layer.children().count(),
-            "Button 5 should have a visible focus adorner at start"
+            Some("IBrush(White)".to_owned()),
+            border.border_brush().map(|brush| format!("{brush:?}"))
         );
-        let adorner = adorner_layer.children().get(0);
+
+        // Asking again leaves a focused button alone.
+        view.key(virtual_keys::GAMEPAD_DPAD_RIGHT, true, false);
+        assert!(view.state.focus_initial_button());
+        assert!(find::<Button>(&view.root, "Button6").is_focused());
+    }
+
+    #[test]
+    fn mixed_input_names_each_input_once() {
+        let view = Mounted::new();
+        assert!(view.state.focus_initial_button());
+
+        // D-pad Right, then A while Right is held: A clicks button 6.
+        view.key(virtual_keys::GAMEPAD_DPAD_RIGHT, true, false);
         assert_eq!(
-            button5.bounds().size(),
-            adorner.bounds().size(),
-            "focus adorner should be arranged to Button 5's size"
+            Some("Last input: D-pad right · Memory: … MiB".to_owned()),
+            view.status()
         );
-
-        let send_gamepad_key = |key: Key| {
-            let input = platform_impl.input().expect("input callback");
-            let input_root = platform_impl.input_root().expect("input root");
-            let keyboard: Rc<dyn IKeyboardDevice> = FerroLocator::current()
-                .get_service::<dyn IKeyboardDevice>()
-                .expect("keyboard device");
-            let device: Rc<dyn IInputDevice> = keyboard;
-            let args = Rc::new(RawKeyEventArgs::new(
-                device,
-                0,
-                input_root,
-                RawKeyEventType::KeyDown,
-                key,
-                RawInputModifiers::NONE,
-                PhysicalKey::None,
-                None,
-                KeyDeviceType::Gamepad,
-            ));
-            input(args);
-        };
-
-        // D-pad Right moves focus from Button 5 to Button 6.
-        send_gamepad_key(Key::Right);
-        let button6 = find::<Button>(&root, "Button6");
-        assert!(button6.is_focused(), "D-pad Right should focus Button 6");
-        assert!(button6.classes().contains(":focus-visible"));
-
-        // A (Enter) clicks Button 6 and updates the status line.
-        send_gamepad_key(Key::Enter);
-        let status = find::<TextBlock>(&root, "Status");
+        assert!(view.state.dpad_right.get_untracked());
+        view.key(virtual_keys::GAMEPAD_A, true, false);
         assert_eq!(
             Some("Last input: A → button 6 · Memory: … MiB".to_owned()),
-            status.text()
+            view.status()
+        );
+        assert!(view.state.a.get_untracked() && view.state.dpad_right.get_untracked());
+        // Releasing Right keeps the name of the click.
+        view.key(virtual_keys::GAMEPAD_DPAD_RIGHT, false, true);
+        view.key(virtual_keys::GAMEPAD_A, false, true);
+        assert_eq!(
+            Some("Last input: A → button 6 · Memory: … MiB".to_owned()),
+            view.status()
         );
 
-        owner.dispose();
+        // A, then the D-pad while A is held: the D-pad is the last input.
+        view.key(virtual_keys::GAMEPAD_A, true, false);
+        view.key(virtual_keys::GAMEPAD_DPAD_DOWN, true, false);
+        assert_eq!(
+            Some("Last input: D-pad down · Memory: … MiB".to_owned()),
+            view.status()
+        );
+        assert!(find::<Button>(&view.root, "Button9").is_focused());
+        view.key(virtual_keys::GAMEPAD_A, false, true);
+        view.key(virtual_keys::GAMEPAD_DPAD_DOWN, false, true);
+
+        // The left stick moves the focus and is named.
+        view.press(virtual_keys::GAMEPAD_LEFT_THUMBSTICK_LEFT);
+        assert!(find::<Button>(&view.root, "Button8").is_focused());
+        assert_eq!(
+            Some("Last input: Left stick left · Memory: … MiB".to_owned()),
+            view.status()
+        );
+
+        // X has no action in the framework: only the diagram and the line.
+        view.key(virtual_keys::GAMEPAD_X, true, false);
+        assert!(view.state.x.get_untracked());
+        assert_eq!(
+            Some("Last input: X · Memory: … MiB".to_owned()),
+            view.status()
+        );
+        view.key(virtual_keys::GAMEPAD_X, false, true);
+        assert!(!view.state.x.get_untracked());
+    }
+
+    #[test]
+    fn holding_a_clicks_once() {
+        let view = Mounted::new();
+        assert!(view.state.focus_initial_button());
+        let clicks = std::rc::Rc::new(std::cell::Cell::new(0));
+        {
+            let clicks = clicks.clone();
+            find::<Button>(&view.root, "Button5").click(move |_, _| clicks.set(clicks.get() + 1));
+        }
+        view.key(virtual_keys::GAMEPAD_A, true, false);
+        view.key(virtual_keys::GAMEPAD_A, true, true);
+        view.key(virtual_keys::GAMEPAD_A, true, true);
+        view.key(virtual_keys::GAMEPAD_A, false, true);
+        assert_eq!(1, clicks.get());
+        assert_eq!(
+            Some("Last input: A → button 5 · Memory: … MiB".to_owned()),
+            view.status()
+        );
+        view.press(virtual_keys::GAMEPAD_A);
+        assert_eq!(2, clicks.get());
     }
 }

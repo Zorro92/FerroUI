@@ -48,6 +48,11 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Threading",
 ] }
 
+# The tests drive a button of the framework with the keys the host sends.
+[dev-dependencies]
+ferroui-base = { workspace = true, features = ["testing"] }
+ferroui-controls = { workspace = true, features = ["testing"] }
+
 [build-dependencies]
 # The port's MicroCom generator: the standard library alone.
 microcom-codegen.workspace = true
