@@ -3,9 +3,9 @@
 # Portal, then launches it (docs/porting/uwp-xbox.md, section 5). Adapted from the deploy script of a
 # sister project.
 #
-#   XBOX_HOST=<console address> scripts/uwp/deploy-xbox.sh          the CI build of HEAD (waits for it;
+#   XBOX_HOST=<console address> scripts/uwp/console/deploy-xbox.sh          the CI build of HEAD (waits for it;
 #                                                                  FERROUI_RUN_ID=<id> picks a run)
-#   XBOX_HOST=<console address> scripts/uwp/deploy-xbox.sh <dir>    a package folder you already have
+#   XBOX_HOST=<console address> scripts/uwp/console/deploy-xbox.sh <dir>    a package folder you already have
 #
 # The build is the artifact of the workflow xbox-uwp.yml on the branch xbox-uwp of the repository of the
 # remote `origin` (FERROUI_REPO=<owner>/<name> overrides it). Set XBOX_USER and XBOX_PASS too if Device
@@ -18,7 +18,7 @@ set -euo pipefail
 
 HOST="${XBOX_HOST:?Set XBOX_HOST to the address of the Xbox (shown in Dev Home)}"
 BASE="https://$HOST:11443"
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 WORKFLOW="xbox-uwp.yml"
 BRANCH="xbox-uwp"
 ARTIFACT="xbox-controller-msix"
@@ -44,10 +44,11 @@ if [[ -z "$DIR" ]]; then
       SHA="$(git -C "$ROOT" rev-parse "origin/$BRANCH")"
       echo "Warning: HEAD isn't pushed; deploying origin/$BRANCH (${SHA:0:7}) instead." >&2
     fi
-    # The workflow does not run for a commit that changes documentation alone (paths-ignore in
-    # xbox-uwp.yml; keep DOCS_ONLY equal to it). Every commit from HEAD back to the newest one that
+    # The workflow does not run for a commit that changes documentation, or the scripts run against
+    # the console (scripts/uwp/console), alone (paths-ignore in xbox-uwp.yml; keep DOCS_ONLY equal
+    # to it). Every commit from HEAD back to the newest one that
     # touched anything else builds the same application, so the newest of those with a run is taken.
-    DOCS_ONLY='\.md$|^docs/'
+    DOCS_ONLY='\.md$|^docs/|^scripts/uwp/console/'
     CANDIDATES=("$SHA")
     while (( ${#CANDIDATES[@]} < 50 )); do
       LAST="${CANDIDATES[-1]}"
