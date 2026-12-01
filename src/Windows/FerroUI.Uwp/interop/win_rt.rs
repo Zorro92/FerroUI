@@ -72,9 +72,16 @@ mod imp {
     }
 
     #[cfg_attr(not(target_arch = "x86"), link(name = "combase", kind = "raw-dylib"))]
-    #[cfg_attr(target_arch = "x86", link(name = "combase", kind = "raw-dylib", import_name_type = "undecorated"))]
+    #[cfg_attr(
+        target_arch = "x86",
+        link(name = "combase", kind = "raw-dylib", import_name_type = "undecorated")
+    )]
     extern "system" {
-        fn RoGetActivationFactory(activatable_class_id: isize, iid: *const Guid, factory: *mut *mut std::ffi::c_void) -> i32;
+        fn RoGetActivationFactory(
+            activatable_class_id: isize,
+            iid: *const Guid,
+            factory: *mut *mut std::ffi::c_void,
+        ) -> i32;
     }
 
     /// The activation factory, or the interface of the static members, of
