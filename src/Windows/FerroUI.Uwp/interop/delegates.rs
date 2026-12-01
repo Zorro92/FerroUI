@@ -30,7 +30,9 @@ fn guard_callback(what: &str, callback: impl FnOnce()) {
         match catch_unwind(AssertUnwindSafe(callback)) {
             Ok(()) => {}
             Err(_payload) => {
-                uwp_log::error(&format!("{what} panicked off the UI thread: the application ends"));
+                uwp_log::error(&format!(
+                    "{what} panicked off the UI thread: the application ends"
+                ));
                 end_process(FAILURE_EXIT_CODE);
             }
         }
@@ -78,6 +80,13 @@ delegate!(
 );
 
 delegate!(
+    /// `TypedEventHandler<CoreWindow, WindowActivatedEventArgs>`: `CoreWindow.Activated`.
+    window_activated_handler, TypedEventHandlerCoreWindowWindowActivatedEventArgs,
+    TypedEventHandlerCoreWindowWindowActivatedEventArgsImpl,
+    (sender: Option<&ICoreWindow>, args: Option<&IWindowActivatedEventArgs>)
+);
+
+delegate!(
     /// `TypedEventHandler<CoreWindow, CoreWindowEventArgs>`: `Closed`.
     window_closed_handler, TypedEventHandlerCoreWindowCoreWindowEventArgs, TypedEventHandlerCoreWindowCoreWindowEventArgsImpl,
     (sender: Option<&ICoreWindow>, args: Option<&ICoreWindowEventArgs>)
@@ -112,12 +121,6 @@ delegate!(
     /// `TypedEventHandler<DisplayInformation, Object>`: `DpiChanged`.
     dpi_changed_handler, TypedEventHandlerDisplayInformationObject, TypedEventHandlerDisplayInformationObjectImpl,
     (sender: Option<&IDisplayInformation>, args: Option<&IInspectable>)
-);
-
-delegate!(
-    /// `EventHandler<Gamepad>`: `Gamepad.GamepadAdded`, `Gamepad.GamepadRemoved`.
-    gamepad_event_handler, EventHandlerGamepad, EventHandlerGamepadImpl,
-    (sender: Option<&IInspectable>, args: Option<&IGamepad>)
 );
 
 /// `DispatchedHandler`: work for `CoreDispatcher.RunAsync`, which may be

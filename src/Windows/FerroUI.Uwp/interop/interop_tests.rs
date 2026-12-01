@@ -143,7 +143,7 @@ fn every_parameterized_instance_has_the_identifier_of_its_signature() {
         checked += 1;
     }
     // Every instance the host declares.
-    assert_eq!(11, checked);
+    assert_eq!(10, checked);
 }
 
 #[test]
@@ -178,6 +178,10 @@ fn the_bindings_have_the_identifiers_of_the_metadata() {
         Guid::parse("d1f276c4-98d8-4636-bf49-eb79507548e9").unwrap(),
         DispatchedHandler::IID
     );
+    assert_eq!(
+        Guid::parse("179d65e7-4658-4cb6-aa13-41d094ea255e").unwrap(),
+        IWindowActivatedEventArgs::IID
+    );
 }
 
 #[test]
@@ -188,11 +192,9 @@ fn the_structures_have_the_layout_of_the_abi() {
     assert_eq!(8, size_of::<Size>());
     assert_eq!(8, size_of::<EventRegistrationToken>());
     assert_eq!(8, size_of::<DateTime>());
-    // Windows.Gaming.Input.GamepadReading: a UINT64, the buttons (a UINT32,
-    // padded to 8) and six doubles.
-    assert_eq!(64, size_of::<GamepadReading>());
-    assert_eq!(8, align_of::<GamepadReading>());
-    assert_eq!(32, size_of::<GamepadVibration>());
+    // The status of a key: two UINT32 and four booleans.
+    assert_eq!(4, align_of::<CorePhysicalKeyStatus>());
+    assert_eq!(4, size_of::<CoreWindowActivationState>());
 }
 
 #[test]
@@ -202,17 +204,32 @@ fn the_slots_of_the_methods_the_host_calls() {
     // IUnknown (3) and IInspectable (3) come first.
     assert_eq!(6 * slot, offset_of!(ICoreApplicationVtbl, Id));
     assert_eq!(7 * slot, offset_of!(ICoreApplicationVtbl, add_Suspending));
-    assert_eq!(8 * slot, offset_of!(ICoreApplicationVtbl, remove_Suspending));
+    assert_eq!(
+        8 * slot,
+        offset_of!(ICoreApplicationVtbl, remove_Suspending)
+    );
     assert_eq!(9 * slot, offset_of!(ICoreApplicationVtbl, add_Resuming));
     assert_eq!(10 * slot, offset_of!(ICoreApplicationVtbl, remove_Resuming));
     assert_eq!(13 * slot, offset_of!(ICoreApplicationVtbl, Run));
     assert_eq!(7 * slot, offset_of!(ICoreApplicationExitVtbl, add_Exiting));
-    assert_eq!(8 * slot, offset_of!(ICoreApplicationExitVtbl, remove_Exiting));
-    assert_eq!(7 * slot, offset_of!(ICoreApplicationViewVtbl, add_Activated));
-    assert_eq!(8 * slot, offset_of!(ICoreApplicationViewVtbl, remove_Activated));
+    assert_eq!(
+        8 * slot,
+        offset_of!(ICoreApplicationExitVtbl, remove_Exiting)
+    );
+    assert_eq!(
+        7 * slot,
+        offset_of!(ICoreApplicationViewVtbl, add_Activated)
+    );
+    assert_eq!(
+        8 * slot,
+        offset_of!(ICoreApplicationViewVtbl, remove_Activated)
+    );
     assert_eq!(7 * slot, offset_of!(ICoreWindowVtbl, Bounds));
     assert_eq!(9 * slot, offset_of!(ICoreWindowVtbl, Dispatcher));
     assert_eq!(18 * slot, offset_of!(ICoreWindowVtbl, Activate));
+    assert_eq!(21 * slot, offset_of!(ICoreWindowVtbl, GetKeyState));
+    assert_eq!(24 * slot, offset_of!(ICoreWindowVtbl, add_Activated));
+    assert_eq!(25 * slot, offset_of!(ICoreWindowVtbl, remove_Activated));
     assert_eq!(30 * slot, offset_of!(ICoreWindowVtbl, add_Closed));
     assert_eq!(31 * slot, offset_of!(ICoreWindowVtbl, remove_Closed));
     assert_eq!(34 * slot, offset_of!(ICoreWindowVtbl, add_KeyDown));
@@ -253,10 +270,8 @@ fn the_slots_of_the_methods_the_host_calls() {
     assert_eq!(7 * slot, offset_of!(IKeyEventArgsVtbl, KeyStatus));
     assert_eq!(6 * slot, offset_of!(ICoreWindowEventArgsVtbl, Handled));
     assert_eq!(7 * slot, offset_of!(ICoreWindowEventArgsVtbl, SetHandled));
-    assert_eq!(6 * slot, offset_of!(IGamepadStaticsVtbl, add_GamepadAdded));
-    assert_eq!(7 * slot, offset_of!(IGamepadStaticsVtbl, remove_GamepadAdded));
-    assert_eq!(8 * slot, offset_of!(IGamepadStaticsVtbl, add_GamepadRemoved));
-    assert_eq!(9 * slot, offset_of!(IGamepadStaticsVtbl, remove_GamepadRemoved));
-    assert_eq!(10 * slot, offset_of!(IGamepadStaticsVtbl, Gamepads));
-    assert_eq!(8 * slot, offset_of!(IGamepadVtbl, GetCurrentReading));
+    assert_eq!(
+        6 * slot,
+        offset_of!(IWindowActivatedEventArgsVtbl, WindowActivationState)
+    );
 }

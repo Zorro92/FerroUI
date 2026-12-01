@@ -39,6 +39,10 @@ ferroui-fonts-inter = { workspace = true }
 [dev-dependencies]
 ferroui-base = { workspace = true, features = ["testing"] }
 ferroui-controls = { workspace = true, features = ["testing"] }
+# The tests send keys through the host's own mapping, and mount the view under the theme the
+# application uses.
+ferroui-uwp = { workspace = true, default-features = false }
+ferroui-themes-winui = { workspace = true }
 
 [build-dependencies]
 ferroui-build = { workspace = true }

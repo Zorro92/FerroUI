@@ -27,9 +27,9 @@
 //! the view, which a callback on another thread does not see.
 
 #[cfg(windows)]
-pub use imp::run_app;
-#[cfg(windows)]
 pub(crate) use imp::is_ui_thread;
+#[cfg(windows)]
+pub use imp::run_app;
 
 /// Completes a suspension deferral even if the work is dropped or unwinds.
 #[cfg(any(windows, test))]
@@ -60,7 +60,7 @@ mod imp {
     use crate::interop::win_rt::{borrowed_string, factory, flag, to_abi, AgileComPtr};
     use crate::interop::*;
     use crate::process_end::{end_process, FAILURE_EXIT_CODE};
-    use crate::uwp_input;
+    use crate::uwp_input::{self, KeyOutcome};
     use crate::uwp_log;
     use crate::uwp_platform::{initialize_platform, UwpLifetime};
     use ferroui_base::Ref;
@@ -80,10 +80,17 @@ mod imp {
 
     // The function of `main` that starts the Windows Runtime on its thread, from the API set of
     // the Windows Runtime (the certification kit rejects it imported from combase.dll).
-    #[cfg_attr(not(target_arch = "x86"), link(name = "api-ms-win-core-winrt-l1-1-0", kind = "raw-dylib"))]
+    #[cfg_attr(
+        not(target_arch = "x86"),
+        link(name = "api-ms-win-core-winrt-l1-1-0", kind = "raw-dylib")
+    )]
     #[cfg_attr(
         target_arch = "x86",
-        link(name = "api-ms-win-core-winrt-l1-1-0", kind = "raw-dylib", import_name_type = "undecorated")
+        link(
+            name = "api-ms-win-core-winrt-l1-1-0",
+            kind = "raw-dylib",
+            import_name_type = "undecorated"
+        )
     )]
     extern "system" {
         fn RoInitialize(init_type: i32) -> i32;
@@ -250,11 +257,7 @@ mod imp {
                         "CoreApplicationView.Activated",
                         view,
                         view.add_activated(Some(&activated_handler(|_, _| {
-                            with_host(|host| {
-                                host.activate_window("Activated");
-                                host.refresh_visibility();
-                                host.update_rendering();
-                            });
+                            with_host(|host| host.activate_window("Activated"));
                         })))?,
                         ICoreApplicationView::remove_activated,
                     );
@@ -418,12 +421,6 @@ mod imp {
             }
         }
 
-        fn refresh_visibility(&self) {
-            if let Some(visible) = self.window().and_then(|window| window.visible().ok()) {
-                self.visible.set(visible != 0);
-            }
-        }
-
         /// The scale of the display: `RawPixelsPerViewPixel`, or the
         /// resolution scale where the display has no second interface.
         fn display_scale(&self) -> f64 {
@@ -528,6 +525,15 @@ mod imp {
                 ICoreWindow::remove_visibility_changed,
             );
             self.track_subscription(
+                "CoreWindow.Activated",
+                &*window,
+                window.add_activated(Some(&window_activated_handler(|_, args| {
+                    let state = args.and_then(|args| args.window_activation_state().ok());
+                    with_host(|host| host.on_window_activated(state));
+                })))?,
+                ICoreWindow::remove_activated,
+            );
+            self.track_subscription(
                 "CoreWindow.Closed",
                 &*window,
                 window.add_closed(Some(&window_closed_handler(|_, _| {
@@ -577,12 +583,14 @@ mod imp {
                     self.track_subscription(
                         "SystemNavigationManager.BackRequested",
                         &*navigation,
-                        navigation.add_back_requested(Some(&back_requested_handler(|_, args| {
-                            if let Some(args) = args {
-                                let _ = args.set_handled(to_abi(true));
-                            }
-                            uwp_log::info("BackRequested: handled");
-                        })))?,
+                        navigation.add_back_requested(Some(&back_requested_handler(
+                            |_, args| {
+                                if let Some(args) = args {
+                                    let _ = args.set_handled(to_abi(true));
+                                }
+                                uwp_log::info("BackRequested: handled");
+                            },
+                        )))?,
                         ISystemNavigationManager::remove_back_requested,
                     );
                 }
@@ -628,8 +636,11 @@ mod imp {
         /// exit code.
         fn run(self: &Rc<Self>) -> i32 {
             uwp_log::info("IFrameworkView.Run");
+            // The window is taken as visible until `VisibilityChanged` says
+            // otherwise: right after `Activate` its `Visible` is still false
+            // for a moment, and reading it here stopped the rendering and
+            // started it again a few milliseconds later, at every start.
             self.activate_window("Run");
-            self.refresh_visibility();
             let Some(lifetime) = self.lifetime() else {
                 uwp_log::error("Run without Load");
                 self.unsubscribe_events();
@@ -735,15 +746,28 @@ mod imp {
             }
         }
 
+        fn on_window_activated(&self, state: Option<CoreWindowActivationState>) {
+            let activated = state != Some(CoreWindowActivationState::Deactivated);
+            uwp_log::info(&format!("CoreWindow.Activated: {state:?}"));
+            if let Some(lifetime) = self.lifetime() {
+                lifetime.set_window_activated(activated);
+            }
+        }
+
         fn on_key(&self, down: bool, args: Option<&IKeyEventArgs>) {
             if self.suspended.get() || !self.visible.get() {
                 return;
             }
-            let top_level_impl = self
-                .lifetime()
-                .and_then(|lifetime| lifetime.top_level_impl());
-            if uwp_input::dispatch_key(down, args, top_level_impl.as_deref()) {
-                self.shut_down(0);
+            let Some(lifetime) = self.lifetime() else {
+                return;
+            };
+            let top_level_impl = lifetime.top_level_impl();
+            let window = self.window();
+            match uwp_input::dispatch_key(down, window.as_deref(), args, top_level_impl.as_deref())
+            {
+                KeyOutcome::None => {}
+                KeyOutcome::Shutdown => self.shut_down(0),
+                KeyOutcome::Input(input) => lifetime.raise_key_input(&input),
             }
         }
 

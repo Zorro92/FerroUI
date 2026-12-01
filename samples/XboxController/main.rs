@@ -18,7 +18,7 @@ fn main() {
 #[cfg(windows)]
 mod app {
     use ferroui_base::media::FontManagerOptions;
-    use ferroui_base::reactive::Subscription;
+    use ferroui_base::reactive::{IDisposable, Subscription};
     use ferroui_base::styling::ThemeVariant;
     use ferroui_base::threading::{Dispatcher, DispatcherPriority, DispatcherTimer};
     use ferroui_base::{ferro_class, ferro_impl_classes, instantiate, FerroObjectImpl, Ref};
@@ -28,7 +28,7 @@ mod app {
     use ferroui_fonts_inter::AppBuilderExtension;
     use ferroui_harfbuzz::HarfBuzzApplicationExtensions;
     use ferroui_skia::{SkiaApplicationExtensions, SkiaOptions};
-    use ferroui_uwp::{GamepadPoller, UwpLifetime};
+    use ferroui_uwp::{KeyInput, UwpLifetime};
     use ferroui_view::Owner;
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
@@ -51,10 +51,6 @@ mod app {
 
     /// How often the memory of the application is read for the status line.
     const MEMORY_INTERVAL: Duration = Duration::from_secs(1);
-
-    /// How often connected gamepads are polled while the app is visible and active (~60 Hz).
-    /// Redraws only happen when a button's pressed state actually changes.
-    const GAMEPAD_POLL_INTERVAL: Duration = Duration::from_millis(16);
 
     /// The builder of the application, which the host completes on the thread of the view.
     pub(crate) fn create_app_builder() -> AppBuilder {
@@ -111,25 +107,20 @@ mod app {
                 });
                 single_view.set_main_view(Some(root));
 
-                let uwp_lifetime = lifetime
+                let session = lifetime
                     .as_ref()
-                    .and_then(|l| l.as_any().downcast_ref::<UwpLifetime>());
-                let initial_active = uwp_lifetime.is_none_or(UwpLifetime::is_active);
-                let controller = ControllerSession::start(state, initial_active);
-
-                if let Some(uwp) = uwp_lifetime {
-                    let active_controller = controller.clone();
-                    let _ = uwp.active_changed(Rc::new(move |active| {
-                        active_controller.set_active(active);
-                    }));
-                }
+                    .and_then(|l| l.as_any().downcast_ref::<UwpLifetime>())
+                    .map(|uwp| ControllerSession::start(state, uwp));
                 if let Some(controlled) = lifetime
                     .as_ref()
                     .and_then(|l| l.as_controlled_application_lifetime())
                 {
-                    let exit_controller = controller.clone();
                     let _ = controlled.exit(Rc::new(move |_| {
-                        exit_controller.stop();
+                        // The session lets go of the lifetime's events first: none of them
+                        // reaches the signals once the owner has disposed them.
+                        if let Some(session) = &session {
+                            session.stop();
+                        }
                         owner.dispose();
                     }));
                 }
@@ -138,72 +129,107 @@ mod app {
         }
     }
 
-    ferroui_base::ferro_thread_local! {
-        static SESSION: RefCell<Option<Rc<ControllerSession>>> = const { RefCell::new(None) };
-    }
-
-    fn with_session(action: impl FnOnce(&Rc<ControllerSession>)) {
-        if let Ok(Some(session)) = SESSION.try_with(|slot| slot.borrow().clone()) {
-            action(&session);
-        }
-    }
-
-    /// Drives the controller diagram from `Windows.Gaming.Input.Gamepad` and updates the memory
-    /// readout, pausing both timers on suspend or when the window is hidden.
+    /// Drives the controller diagram and the last input from the key events of the window
+    /// (`UwpLifetime::key_input`), clears the pressed parts when the window loses the input,
+    /// gives the grid its first focus once the window has the input, and reads the memory once a
+    /// second while the window is visible.
     struct ControllerSession {
         state: ControllerState,
-        poller: RefCell<Option<GamepadPoller>>,
-        active: Cell<bool>,
-        poll_timer: RefCell<Option<Subscription>>,
+        /// Set by [`stop`](Self::stop): nothing touches the state afterwards.
+        stopped: Cell<bool>,
+        /// Whether the grid has had its first focus.
+        focused: Cell<bool>,
         memory_timer: RefCell<Option<Subscription>>,
+        subscriptions: RefCell<Vec<Rc<dyn IDisposable>>>,
     }
 
     impl ControllerSession {
-        fn start(state: ControllerState, initial_active: bool) -> Rc<Self> {
-            let ui_dispatcher = Dispatcher::ui_thread();
-            let poller = GamepadPoller::with_change_callback(move || {
-                ui_dispatcher.post(
-                    || with_session(|session| session.sync_polling()),
-                    DispatcherPriority::INPUT,
-                );
-            });
+        fn start(state: ControllerState, lifetime: &UwpLifetime) -> Rc<Self> {
             let session = Rc::new(Self {
                 state,
-                poller: RefCell::new(Some(poller)),
-                active: Cell::new(initial_active),
-                poll_timer: RefCell::new(None),
+                stopped: Cell::new(false),
+                focused: Cell::new(false),
                 memory_timer: RefCell::new(None),
+                subscriptions: RefCell::new(Vec::new()),
             });
-            SESSION.with(|slot| *slot.borrow_mut() = Some(session.clone()));
-            if initial_active {
-                session.start_memory_timer();
-                session.sync_polling();
-            }
+            let weak = Rc::downgrade(&session);
+            let active = lifetime.active_changed(Rc::new(move |active| {
+                if let Some(session) = weak.upgrade() {
+                    session.set_visible(active);
+                }
+            }));
+            let weak = Rc::downgrade(&session);
+            let input_active = lifetime.input_active_changed(Rc::new(move |input_active| {
+                if let Some(session) = weak.upgrade() {
+                    session.set_input_active(input_active);
+                }
+            }));
+            let weak = Rc::downgrade(&session);
+            let keys = lifetime.key_input(Rc::new(move |input: &KeyInput| {
+                if let Some(session) = weak.upgrade() {
+                    if !session.stopped.get() {
+                        session
+                            .state
+                            .on_key(input.virtual_key, input.down, input.repeat);
+                    }
+                }
+            }));
+            session
+                .subscriptions
+                .borrow_mut()
+                .extend([active, input_active, keys]);
+            session.set_visible(lifetime.is_active());
+            session.set_input_active(lifetime.is_input_active());
             session
         }
 
-        fn set_active(self: &Rc<Self>, active: bool) {
-            if self.active.replace(active) == active {
+        /// The window is visible (and the application not suspended) or not: the memory is read
+        /// only while it is.
+        fn set_visible(self: &Rc<Self>, visible: bool) {
+            if self.stopped.get() {
                 return;
             }
-            if active {
+            if visible {
                 self.start_memory_timer();
-                self.sync_polling();
             } else {
-                self.poll_timer.borrow_mut().take();
                 self.memory_timer.borrow_mut().take();
                 self.state.clear_pressed();
             }
         }
 
+        /// The window has the input or lost it (deactivated, hidden or suspended).
+        fn set_input_active(self: &Rc<Self>, input_active: bool) {
+            if self.stopped.get() {
+                return;
+            }
+            if !input_active {
+                self.state.clear_pressed();
+                return;
+            }
+            if self.focused.replace(true) {
+                return;
+            }
+            // After the layout and the `Loaded` of the view that are already queued.
+            let weak = Rc::downgrade(self);
+            Dispatcher::ui_thread().post_local(
+                move || {
+                    if let Some(session) = weak.upgrade() {
+                        if !session.stopped.get() {
+                            session.state.focus_initial_button();
+                        }
+                    }
+                },
+                DispatcherPriority::LOADED,
+            );
+        }
+
+        /// The end of the session, before the owner of the view disposes its signals.
         fn stop(&self) {
-            self.active.set(false);
-            self.poll_timer.borrow_mut().take();
+            self.stopped.set(true);
+            for subscription in self.subscriptions.borrow_mut().drain(..) {
+                subscription.dispose();
+            }
             self.memory_timer.borrow_mut().take();
-            self.poller.borrow_mut().take();
-            SESSION.with(|slot| {
-                slot.borrow_mut().take();
-            });
         }
 
         fn read_memory(&self) {
@@ -222,79 +248,16 @@ mod app {
                     let Some(session) = weak.upgrade() else {
                         return false;
                     };
-                    if !session.active.get() {
+                    if session.stopped.get() {
                         return false;
                     }
                     session.read_memory();
-                    // Gentle 1 Hz fallback in case a gamepad appeared before GamepadAdded fired.
-                    if session.poll_timer.borrow().is_none() {
-                        session.sync_polling();
-                    }
                     true
                 },
                 MEMORY_INTERVAL,
                 DispatcherPriority::BACKGROUND,
             );
             *self.memory_timer.borrow_mut() = Some(sub);
-        }
-
-        fn poll_once(&self) -> bool {
-            let reading = self
-                .poller
-                .borrow()
-                .as_ref()
-                .and_then(GamepadPoller::poll);
-            match reading {
-                Some(reading) => {
-                    self.state.apply_gamepad_buttons(reading.buttons);
-                    true
-                }
-                None => {
-                    self.state.clear_pressed();
-                    false
-                }
-            }
-        }
-
-        fn sync_polling(self: &Rc<Self>) {
-            if !self.active.get() {
-                self.poll_timer.borrow_mut().take();
-                return;
-            }
-            let has_gamepad = self
-                .poller
-                .borrow()
-                .as_ref()
-                .is_some_and(|poller| poller.count() > 0);
-            if !has_gamepad {
-                self.poll_timer.borrow_mut().take();
-                self.state.clear_pressed();
-                return;
-            }
-            self.poll_once();
-            if self.poll_timer.borrow().is_some() {
-                return;
-            }
-            let weak = Rc::downgrade(self);
-            let sub = DispatcherTimer::run(
-                move || {
-                    let Some(session) = weak.upgrade() else {
-                        return false;
-                    };
-                    if !session.active.get() {
-                        return false;
-                    }
-                    if session.poll_once() {
-                        true
-                    } else {
-                        session.poll_timer.borrow_mut().take();
-                        false
-                    }
-                },
-                GAMEPAD_POLL_INTERVAL,
-                DispatcherPriority::INPUT,
-            );
-            *self.poll_timer.borrow_mut() = Some(sub);
         }
     }
 }

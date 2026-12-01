@@ -20,6 +20,7 @@ pub use imp::UwpLifetime;
 mod imp {
     use crate::interop::ICoreDispatcher;
     use crate::uwp_dispatcher_impl::UwpDispatcherImpl;
+    use crate::uwp_input::KeyInput;
     use crate::uwp_log;
     use ferroui_base::input::platform::{KeyGestureFormatInfo, PlatformHotkeyConfiguration};
     use ferroui_base::input::{
@@ -32,7 +33,7 @@ mod imp {
     };
     use ferroui_base::reactive::{Disposable, IDisposable};
     use ferroui_base::rendering::{IRenderLoop, IRenderTimer, RenderLoop, UiThreadRenderTimer};
-    use ferroui_base::threading::{CancellationToken, Dispatcher};
+    use ferroui_base::threading::{CancellationToken, Dispatcher, DispatcherPriority};
     use ferroui_base::utilities::HandlerList;
     use ferroui_base::{FerroLocator, PixelPoint, Ref, Size};
     use ferroui_controls::application_lifetimes::{
@@ -42,6 +43,7 @@ mod imp {
     };
     use ferroui_controls::embedding::EmbeddableControlRoot;
     use ferroui_controls::platform::{IPlatformIconLoader, ITopLevelImpl, IWindowIconImpl};
+    use ferroui_controls::primitives::AdornerLayer;
     use ferroui_controls::{Control, TopLevel};
     use ferroui_microcom::ComPtr;
     use ferroui_win32::open_gl::angle::{AnglePlatformGraphics, AngleWin32PlatformGraphicsFactory};
@@ -186,11 +188,21 @@ mod imp {
         /// Whether the top-level renders: the window is visible and the
         /// application is not suspended.
         rendering: Cell<bool>,
+        /// Whether the window is activated (`CoreWindow.Activated` with a
+        /// state other than `Deactivated`): it has the input.
+        window_activated: Cell<bool>,
+        /// Whether the root has the input: rendering and activated.
+        input_active: Cell<bool>,
+        /// Whether the root has had the input once (the log of the focus
+        /// after start).
+        was_input_active: Cell<bool>,
         cts: CancellationToken,
         exit_code: Cell<i32>,
         startup: HandlerList<dyn Fn(&ControlledApplicationLifetimeStartupEventArgs)>,
         exit: HandlerList<dyn Fn(&ControlledApplicationLifetimeExitEventArgs)>,
         active_changed: HandlerList<dyn Fn(bool)>,
+        input_active_changed: HandlerList<dyn Fn(bool)>,
+        key_input: HandlerList<dyn Fn(&KeyInput)>,
     }
 
     impl UwpLifetime {
@@ -202,11 +214,16 @@ mod imp {
                 top_level: RefCell::new(None),
                 main_view: RefCell::new(None),
                 rendering: Cell::new(true),
+                window_activated: Cell::new(false),
+                input_active: Cell::new(false),
+                was_input_active: Cell::new(false),
                 cts: CancellationToken::new(),
                 exit_code: Cell::new(0),
                 startup: HandlerList::new(),
                 exit: HandlerList::new(),
                 active_changed: HandlerList::new(),
+                input_active_changed: HandlerList::new(),
+                key_input: HandlerList::new(),
             })
         }
 
@@ -271,9 +288,124 @@ mod imp {
         }
 
         /// Subscribes to changes in [`is_active`](Self::is_active) (window
-        /// visibility and suspension/resumption).
+        /// visibility and suspension/resumption). The handler runs on the UI
+        /// thread; dispose the subscription before what it uses goes.
         pub fn active_changed(&self, handler: Rc<dyn Fn(bool)>) -> Rc<dyn IDisposable> {
             self.subscribe(|this| &this.active_changed, handler)
+        }
+
+        /// Whether the root has the input: the window is activated, visible,
+        /// and the application is not suspended. On an Xbox the window is
+        /// deactivated while the guide or a system dialog is over it.
+        pub fn is_input_active(&self) -> bool {
+            self.input_active.get()
+        }
+
+        /// Subscribes to changes in [`is_input_active`](Self::is_input_active).
+        /// When it becomes false, a key that is down may never report its
+        /// key-up: an application that shows the pressed keys clears them.
+        pub fn input_active_changed(&self, handler: Rc<dyn Fn(bool)>) -> Rc<dyn IDisposable> {
+            self.subscribe(|this| &this.input_active_changed, handler)
+        }
+
+        /// Subscribes to the key events of the window (every
+        /// `CoreWindow.KeyDown` and `KeyUp` while the application is visible,
+        /// the gamepad's buttons included), raised on the UI thread after the
+        /// framework has had them.
+        pub fn key_input(&self, handler: Rc<dyn Fn(&KeyInput)>) -> Rc<dyn IDisposable> {
+            self.subscribe(|this| &this.key_input, handler)
+        }
+
+        /// Raises a key event of the window to the application.
+        pub(crate) fn raise_key_input(&self, input: &KeyInput) {
+            // A key event means the window has the input, should its
+            // activation not have been reported.
+            if self.cts.is_cancelled() {
+                return;
+            }
+            if !self.window_activated.get() {
+                self.set_window_activated(true);
+            }
+            for (_, handler) in self.key_input.snapshot().iter() {
+                handler(input);
+            }
+        }
+
+        /// The window is activated or deactivated (`CoreWindow.Activated`).
+        pub(crate) fn set_window_activated(&self, activated: bool) {
+            if self.window_activated.replace(activated) != activated {
+                uwp_log::info(if activated {
+                    "the window is activated"
+                } else {
+                    "the window is deactivated"
+                });
+            }
+            self.update_input_active();
+        }
+
+        fn update_input_active(&self) {
+            let input_active = self.window_activated.get() && self.rendering.get();
+            if self.input_active.replace(input_active) == input_active {
+                return;
+            }
+            uwp_log::info(if input_active {
+                "the root is active: the window is activated and visible"
+            } else {
+                "the root is inactive"
+            });
+            if self.cts.is_cancelled() {
+                return;
+            }
+            for (_, handler) in self.input_active_changed.snapshot().iter() {
+                handler(input_active);
+            }
+            if input_active && !self.was_input_active.replace(true) {
+                // After what the activation posts (an application's first
+                // focus): the element that has the focus after start.
+                let weak = self.this.clone();
+                Dispatcher::ui_thread().post_local(
+                    move || {
+                        if let Some(this) = weak.upgrade() {
+                            this.log_focus("after start");
+                        }
+                    },
+                    DispatcherPriority::BACKGROUND,
+                );
+            }
+        }
+
+        /// Logs the element that has the focus in the root, whether it shows
+        /// its focus (`:focus-visible`) and the adorners of the layer that
+        /// draws its focus visual.
+        pub(crate) fn log_focus(&self, when: &str) {
+            let Some(top_level) = self.top_level.borrow().clone() else {
+                uwp_log::info(&format!("focus {when}: no root"));
+                return;
+            };
+            let Some(focused) = top_level.focus_manager().get_focused_element() else {
+                uwp_log::info(&format!("focus {when}: nothing has the focus"));
+                return;
+            };
+            let name = focused.name().unwrap_or_default();
+            let type_name = focused.get_type().name();
+            let visible = focused.classes().contains(":focus-visible");
+            let adorners = AdornerLayer::get_adorner_layer(&focused).map(|layer| {
+                layer
+                    .children()
+                    .snapshot()
+                    .iter()
+                    .map(|adorner| {
+                        let offset = adorner
+                            .render_transform()
+                            .map(|transform| transform.value())
+                            .map(|matrix| (matrix.m31, matrix.m32));
+                        format!("{:?} at {offset:?}", adorner.bounds())
+                    })
+                    .collect::<Vec<_>>()
+            });
+            uwp_log::info(&format!(
+                "focus {when}: {type_name} `{name}`, focus-visible {visible}, focus adorners {adorners:?}"
+            ));
         }
 
         /// Starts or stops the rendering of the top-level: stopped while the
@@ -296,9 +428,15 @@ mod imp {
             } else {
                 "rendering stops"
             });
+            // After the shutdown the application's handlers are not called:
+            // what they use may be gone (the exit handlers dispose it).
+            if self.cts.is_cancelled() {
+                return;
+            }
             for (_, handler) in self.active_changed.snapshot().iter() {
                 handler(rendering);
             }
+            self.update_input_active();
         }
 
         /// The window has the size `size` in effective pixels.
