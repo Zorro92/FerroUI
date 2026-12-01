@@ -1,6 +1,9 @@
-//! An OpenGL surface over a composition swap chain a host owns (a swap
-//! chain panel of another toolkit): the host says the size and the scaling,
-//! and is handed the swap chain when the first render target creates it.
+//! An OpenGL surface over a swap chain a host owns: by default a
+//! composition swap chain (a swap chain panel of another toolkit), or one
+//! the host creates itself through a function it gives the surface (the
+//! swap chain of a `CoreWindow` of the UWP host, `ferroui-uwp`). The host
+//! says the size and the scaling, and is handed the swap chain when the
+//! first render target creates it.
 
 use ferroui_microcom::Guid;
 
@@ -42,9 +45,10 @@ pub(crate) fn inverse_scale_transform(scaling: f64) -> Option<DXGI_MATRIX_3X2_F>
 }
 
 // Created by a host of another toolkit: the swap chain panel of the WinUI integration
-// (`ferroui-winui`), which the reference grants access to its internals.
+// (`ferroui-winui`), which the reference grants access to its internals, and the UWP host
+// (`ferroui-uwp`), which creates the swap chain of its window itself.
 #[cfg(windows)]
-pub use imp::{SwapChainGlRenderTarget, SwapChainGlSurface};
+pub use imp::{CreateSwapChainFunc, SwapChainGlRenderTarget, SwapChainGlSurface};
 
 #[cfg(windows)]
 mod imp {
@@ -82,16 +86,38 @@ mod imp {
     /// reference).
     const DXGI_USAGE_RENDER_TARGET_OUTPUT: u32 = 0x0000_0020;
 
-    /// The swap chain as its first and as its third version.
+    /// Creates the swap chain of a host that does not want a composition
+    /// swap chain: it is given the factory of DXGI, the device of ANGLE (an
+    /// `IDXGIDevice`) and the description the surface would use (two
+    /// buffers of BGRA8, flip sequential, premultiplied alpha, the size of
+    /// the host), which it may change. It is called on the thread that
+    /// renders, when the first render target is created and again when the
+    /// device of ANGLE has changed (a device that was lost and created
+    /// anew); the swap chain it returned before is released first. A swap
+    /// chain it creates gets no inverse scale transform: that transform is
+    /// one of composition swap chains.
+    pub type CreateSwapChainFunc = Arc<
+        dyn Fn(&IDXGIFactory2, &IUnknown, &mut DXGI_SWAP_CHAIN_DESC1) -> Result<ComPtr<IDXGISwapChain1>, String> + Send + Sync,
+    >;
+
+    /// The swap chain as its first and as its third version (the third
+    /// for the inverse scale transform of a composition swap chain), and
+    /// the device of ANGLE it was created on.
     struct SwapChain {
         swap_chain: SharedCom<IDXGISwapChain1>,
-        swap_chain3: SharedCom<IUnknown>,
+        swap_chain3: Option<SharedCom<IUnknown>>,
+        /// The `ID3D11Device` of the display, as a number: what tells a
+        /// swap chain of a device that was replaced. The swap chain holds
+        /// a reference to its device, so the number is not reused while
+        /// the swap chain lives.
+        device: isize,
     }
 
     struct Inner {
         get_size_func: Arc<dyn Fn() -> PixelSize + Send + Sync>,
         get_scaling_func: Arc<dyn Fn() -> f64 + Send + Sync>,
         set_swap_chain_callback: Arc<dyn Fn(isize) + Send + Sync>,
+        create_swap_chain_func: Option<CreateSwapChainFunc>,
         swap_chain: Mutex<Option<SwapChain>>,
     }
 
@@ -111,8 +137,36 @@ mod imp {
             get_scaling_func: Arc<dyn Fn() -> f64 + Send + Sync>,
             set_swap_chain_callback: Arc<dyn Fn(isize) + Send + Sync>,
         ) -> Arc<SwapChainGlSurface> {
+            Self::create(get_size_func, get_scaling_func, set_swap_chain_callback, None)
+        }
+
+        /// A surface whose swap chain the host creates with
+        /// `create_swap_chain_func` (a swap chain of a `CoreWindow`), not a
+        /// composition swap chain. The other functions are those of
+        /// [`new`](Self::new).
+        pub fn with_swap_chain_factory(
+            get_size_func: Arc<dyn Fn() -> PixelSize + Send + Sync>,
+            get_scaling_func: Arc<dyn Fn() -> f64 + Send + Sync>,
+            set_swap_chain_callback: Arc<dyn Fn(isize) + Send + Sync>,
+            create_swap_chain_func: CreateSwapChainFunc,
+        ) -> Arc<SwapChainGlSurface> {
+            Self::create(get_size_func, get_scaling_func, set_swap_chain_callback, Some(create_swap_chain_func))
+        }
+
+        fn create(
+            get_size_func: Arc<dyn Fn() -> PixelSize + Send + Sync>,
+            get_scaling_func: Arc<dyn Fn() -> f64 + Send + Sync>,
+            set_swap_chain_callback: Arc<dyn Fn(isize) + Send + Sync>,
+            create_swap_chain_func: Option<CreateSwapChainFunc>,
+        ) -> Arc<SwapChainGlSurface> {
             Arc::new(SwapChainGlSurface {
-                inner: Arc::new(Inner { get_size_func, get_scaling_func, set_swap_chain_callback, swap_chain: Mutex::new(None) }),
+                inner: Arc::new(Inner {
+                    get_size_func,
+                    get_scaling_func,
+                    set_swap_chain_callback,
+                    create_swap_chain_func,
+                    swap_chain: Mutex::new(None),
+                }),
             })
         }
 
@@ -122,11 +176,13 @@ mod imp {
         /// reference.
         pub(crate) fn set_inverse_scale_transform(&self, scaling: f64) -> Result<(), HResult> {
             let swap_chain = self.inner.swap_chain.lock().unwrap_or_else(PoisonError::into_inner);
-            let (Some(swap_chain), Some(mut inverse_scale)) = (swap_chain.as_ref(), inverse_scale_transform(scaling)) else {
+            let (Some(swap_chain3), Some(mut inverse_scale)) =
+                (swap_chain.as_ref().and_then(|swap_chain| swap_chain.swap_chain3.as_ref()), inverse_scale_transform(scaling))
+            else {
                 return Ok(());
             };
 
-            let this = swap_chain.swap_chain3.as_ptr().cast::<c_void>();
+            let this = swap_chain3.as_ptr().cast::<c_void>();
             // SAFETY: the pointer is a live `IDXGISwapChain3` (the query
             // for that interface answered with it), whose vtable has
             // `SetMatrixTransform` of the second version at the slot named
@@ -140,9 +196,8 @@ mod imp {
             })
         }
 
-        fn create_swap_chain(&self, display: &AngleWin32EglDisplay) -> Result<ComPtr<IDXGISwapChain1>, String> {
+        fn create_swap_chain(&self, d3d_device_ptr: isize) -> Result<ComPtr<IDXGISwapChain1>, String> {
             let failed = |call: &'static str| move |error: HResult| format!("{call} failed: {error}");
-            let d3d_device_ptr = display.get_direct3d_device().map_err(|error| error.to_string())?;
             // SAFETY: the display answers with a pointer to its device of
             // Direct3D, which lives as long as the display; a reference is
             // taken for the time of the query below.
@@ -179,6 +234,9 @@ mod imp {
             };
 
             let device_unknown: &IUnknown = &dxgi_device;
+            if let Some(create_swap_chain_func) = &self.inner.create_swap_chain_func {
+                return create_swap_chain_func(&dxgi_factory, device_unknown, &mut desc);
+            }
             // SAFETY: the description is a structure of this frame that
             // lives through the call; no output.
             unsafe { dxgi_factory.create_swap_chain_for_composition(Some(device_unknown), &mut desc, None) }
@@ -186,31 +244,47 @@ mod imp {
                 .ok_or_else(|| "IDXGIFactory2::CreateSwapChainForComposition returned no swap chain".to_owned())
         }
 
-        /// Creates the swap chain when there is none yet, sets its
-        /// transform and tells the host.
+        /// Creates the swap chain when there is none yet, or when the one
+        /// there is was created on another device than the one of the
+        /// display (the device was lost and ANGLE created a new one), sets
+        /// its transform and tells the host.
         fn ensure_swap_chain(&self, display: &AngleWin32EglDisplay) -> Result<ComPtr<IDXGISwapChain1>, String> {
-            if let Some(existing) = self.inner.swap_chain.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
-                return Ok((*existing.swap_chain).clone());
+            let d3d_device_ptr = display.get_direct3d_device().map_err(|error| error.to_string())?;
+            {
+                let mut existing = self.inner.swap_chain.lock().unwrap_or_else(PoisonError::into_inner);
+                match existing.as_ref() {
+                    Some(existing) if existing.device == d3d_device_ptr => return Ok((*existing.swap_chain).clone()),
+                    // A swap chain of a device that is gone: released before
+                    // the new one is created, as a window has one swap
+                    // chain at a time.
+                    Some(_) => drop(existing.take()),
+                    None => {}
+                }
             }
 
-            let swap_chain = self.create_swap_chain(display)?;
+            let swap_chain = self.create_swap_chain(d3d_device_ptr)?;
 
             let swap_chain_ptr = swap_chain.as_ptr() as isize;
-            let swap_chain_unknown: &IUnknown = &swap_chain;
-            let mut swap_chain3 = std::ptr::null_mut::<c_void>();
-            // SAFETY: a live object, an identifier of this frame and the
-            // place of one pointer.
-            let qi_hr = unsafe { swap_chain_unknown.query_interface_raw(&IDXGI_SWAP_CHAIN3_GUID, &mut swap_chain3) };
-            // SAFETY: a successful query answers with a counted reference.
-            let swap_chain3 = (qi_hr == 0).then(|| unsafe { ComPtr::<IUnknown>::from_raw(swap_chain3.cast()) }).flatten();
-            let Some(swap_chain3) = swap_chain3 else {
-                return Err(format!("QI for IDXGISwapChain3 failed: HR=0x{qi_hr:08X}"));
+            let swap_chain3 = if self.inner.create_swap_chain_func.is_some() {
+                None
+            } else {
+                let swap_chain_unknown: &IUnknown = &swap_chain;
+                let mut swap_chain3 = std::ptr::null_mut::<c_void>();
+                // SAFETY: a live object, an identifier of this frame and the
+                // place of one pointer.
+                let qi_hr = unsafe { swap_chain_unknown.query_interface_raw(&IDXGI_SWAP_CHAIN3_GUID, &mut swap_chain3) };
+                // SAFETY: a successful query answers with a counted reference.
+                let swap_chain3 = (qi_hr == 0).then(|| unsafe { ComPtr::<IUnknown>::from_raw(swap_chain3.cast()) }).flatten();
+                let Some(swap_chain3) = swap_chain3 else {
+                    return Err(format!("QI for IDXGISwapChain3 failed: HR=0x{qi_hr:08X}"));
+                };
+                // SAFETY: an object of DXGI, which is free-threaded.
+                Some(unsafe { SharedCom::new(swap_chain3) })
             };
 
-            // SAFETY (both): objects of DXGI, which are free-threaded.
-            *self.inner.swap_chain.lock().unwrap_or_else(PoisonError::into_inner) = Some(unsafe {
-                SwapChain { swap_chain: SharedCom::new(swap_chain.clone()), swap_chain3: SharedCom::new(swap_chain3) }
-            });
+            // SAFETY: an object of DXGI, which is free-threaded.
+            *self.inner.swap_chain.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some(SwapChain { swap_chain: unsafe { SharedCom::new(swap_chain.clone()) }, swap_chain3, device: d3d_device_ptr });
 
             self.set_inverse_scale_transform((self.inner.get_scaling_func)())
                 .map_err(|error| format!("IDXGISwapChain2::SetMatrixTransform failed: {error}"))?;
@@ -266,7 +340,7 @@ mod imp {
             Rc::new(SwapChainGlRenderTarget {
                 base: EglPlatformSurfaceRenderTargetBase::new(egl_context),
                 display: feature.display.clone(),
-                swap_chain,
+                swap_chain: RefCell::new(Some(swap_chain)),
                 owner: SwapChainGlSurface { inner: self.inner.clone() },
                 render_texture: RefCell::new(None),
                 surface: RefCell::new(None),
@@ -280,7 +354,10 @@ mod imp {
         base: EglPlatformSurfaceRenderTargetBase,
         /// The display of ANGLE of the context.
         display: Rc<AngleWin32EglDisplay>,
-        swap_chain: ComPtr<IDXGISwapChain1>,
+        /// Released when the target is disposed: a window has one swap
+        /// chain at a time, and the surface creates the next one when the
+        /// device has changed.
+        swap_chain: RefCell<Option<ComPtr<IDXGISwapChain1>>>,
         owner: SwapChainGlSurface,
 
         render_texture: RefCell<Option<ComPtr<IUnknown>>>,
@@ -299,6 +376,7 @@ mod imp {
         }
 
         fn begin_frame(&self, on_finish: Rc<dyn Fn()>) -> Result<Rc<dyn IGlPlatformSurfaceRenderingSession>, String> {
+            let swap_chain = self.swap_chain.borrow().clone().ok_or_else(|| "The render target is disposed".to_owned())?;
             let size = (self.owner.inner.get_size_func)();
             let scaling = (self.owner.inner.get_scaling_func)();
 
@@ -313,7 +391,7 @@ mod imp {
                 self.release_surface();
                 *self.render_texture.borrow_mut() = None;
 
-                self.swap_chain
+                swap_chain
                     .resize_buffers(
                         2,
                         u32::from(size.width as u16),
@@ -336,7 +414,7 @@ mod imp {
                     // SAFETY: the identifier is a value of this frame; the
                     // result is the buffer as the interface asked for,
                     // with a reference this function owns.
-                    let buffer = unsafe { self.swap_chain.get_buffer(0, &texture_guid) }
+                    let buffer = unsafe { swap_chain.get_buffer(0, &texture_guid) }
                         .map_err(|error| format!("IDXGISwapChain::GetBuffer failed: {error}"))?;
                     // SAFETY: as above.
                     let texture = unsafe { ComPtr::<IUnknown>::from_raw(buffer.cast()) }
@@ -374,10 +452,12 @@ mod imp {
         fn begin_draw_core(&self, _scene_info: &RenderTargetSceneInfo) -> Rc<dyn IGlPlatformSurfaceRenderingSession> {
             let context_lock = self.base.context().ensure_current();
             let on_finish: Rc<dyn Fn()> = {
-                let swap_chain = self.swap_chain.clone();
+                let swap_chain = self.swap_chain.borrow().clone();
                 let context_lock = context_lock.clone();
                 Rc::new(move || {
-                    swap_chain.present(1, 0);
+                    if let Some(swap_chain) = &swap_chain {
+                        swap_chain.present(1, 0);
+                    }
                     context_lock.dispose();
                 })
             };
@@ -395,6 +475,7 @@ mod imp {
         fn dispose(&self) {
             self.release_surface();
             *self.render_texture.borrow_mut() = None;
+            *self.swap_chain.borrow_mut() = None;
         }
     }
 
