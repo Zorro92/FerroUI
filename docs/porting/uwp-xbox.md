@@ -262,7 +262,18 @@ resumed. Nested pages include their class name. Sampling neither invalidates
 the view nor polls the controller. Check the reported limit on both packages
 after activation. The system may change it after the initial reading.
 
-### 8.3 Console checks **[Console]**
+### 8.3 First packaged build **[CI]**
+
+Version `0.1.17.0` built, passed Clippy with `-D warnings`, and produced all
+three signed packages. The plain and game catalog packages contain
+byte-identical executables. The catalog imports the two delay-loaded ANGLE
+and Skia libraries from section 5.1. It has no desktop C runtime imports.
+WACK flagged Supported APIs for all three packages, including
+`CoTaskMemAlloc` from `combase.dll` in the catalog, and Restricted namespace
+for the game package. Console launch and the assigned resource limits remain
+to be measured. [Xbox UWP run 46697546956](https://github.com/Zorro92/FerroUI/actions/runs/46697546956)
+
+### 8.4 Console checks **[Console]**
 
 1. Deploy both catalog variants alongside the controller sample. Start the plain
    catalog first, verify dark Home draws, and record time to first frame.
