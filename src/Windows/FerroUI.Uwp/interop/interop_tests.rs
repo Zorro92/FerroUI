@@ -201,22 +201,51 @@ fn the_slots_of_the_methods_the_host_calls() {
     let slot = size_of::<usize>();
     // IUnknown (3) and IInspectable (3) come first.
     assert_eq!(6 * slot, offset_of!(ICoreApplicationVtbl, Id));
+    assert_eq!(7 * slot, offset_of!(ICoreApplicationVtbl, add_Suspending));
+    assert_eq!(8 * slot, offset_of!(ICoreApplicationVtbl, remove_Suspending));
+    assert_eq!(9 * slot, offset_of!(ICoreApplicationVtbl, add_Resuming));
+    assert_eq!(10 * slot, offset_of!(ICoreApplicationVtbl, remove_Resuming));
     assert_eq!(13 * slot, offset_of!(ICoreApplicationVtbl, Run));
+    assert_eq!(7 * slot, offset_of!(ICoreApplicationExitVtbl, add_Exiting));
+    assert_eq!(8 * slot, offset_of!(ICoreApplicationExitVtbl, remove_Exiting));
+    assert_eq!(7 * slot, offset_of!(ICoreApplicationViewVtbl, add_Activated));
+    assert_eq!(8 * slot, offset_of!(ICoreApplicationViewVtbl, remove_Activated));
     assert_eq!(7 * slot, offset_of!(ICoreWindowVtbl, Bounds));
     assert_eq!(9 * slot, offset_of!(ICoreWindowVtbl, Dispatcher));
     assert_eq!(18 * slot, offset_of!(ICoreWindowVtbl, Activate));
     assert_eq!(30 * slot, offset_of!(ICoreWindowVtbl, add_Closed));
+    assert_eq!(31 * slot, offset_of!(ICoreWindowVtbl, remove_Closed));
     assert_eq!(34 * slot, offset_of!(ICoreWindowVtbl, add_KeyDown));
+    assert_eq!(35 * slot, offset_of!(ICoreWindowVtbl, remove_KeyDown));
+    assert_eq!(36 * slot, offset_of!(ICoreWindowVtbl, add_KeyUp));
+    assert_eq!(37 * slot, offset_of!(ICoreWindowVtbl, remove_KeyUp));
     assert_eq!(54 * slot, offset_of!(ICoreWindowVtbl, add_SizeChanged));
+    assert_eq!(55 * slot, offset_of!(ICoreWindowVtbl, remove_SizeChanged));
     assert_eq!(
         56 * slot,
         offset_of!(ICoreWindowVtbl, add_VisibilityChanged)
+    );
+    assert_eq!(
+        57 * slot,
+        offset_of!(ICoreWindowVtbl, remove_VisibilityChanged)
     );
     assert_eq!(7 * slot, offset_of!(ICoreDispatcherVtbl, ProcessEvents));
     assert_eq!(8 * slot, offset_of!(ICoreDispatcherVtbl, RunAsync));
     assert_eq!(
         14 * slot,
         offset_of!(IDisplayInformationVtbl, add_DpiChanged)
+    );
+    assert_eq!(
+        15 * slot,
+        offset_of!(IDisplayInformationVtbl, remove_DpiChanged)
+    );
+    assert_eq!(
+        6 * slot,
+        offset_of!(ISystemNavigationManagerVtbl, add_BackRequested)
+    );
+    assert_eq!(
+        7 * slot,
+        offset_of!(ISystemNavigationManagerVtbl, remove_BackRequested)
     );
     assert_eq!(12 * slot, offset_of!(IApplicationDataVtbl, LocalFolder));
     assert_eq!(12 * slot, offset_of!(IStorageItemVtbl, Path));

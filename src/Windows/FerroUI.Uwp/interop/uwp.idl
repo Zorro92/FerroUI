@@ -44,7 +44,8 @@ enum TrustLevel
 [uuid(AF86E2E0-B12D-4c6a-9C5A-D7AA65101E90)]
 interface IInspectable : IUnknown
 {
-    HRESULT GetIids([out] UINT32* iidCount, [out] GUID** iids);
+    // Keep both output pointers explicit so the implementation can validate them.
+    HRESULT GetIids([out] UINT32* iidCount, GUID** iids);
     HRESULT GetRuntimeClassName([out] HSTRING* className);
     HRESULT GetTrustLevel([out] TrustLevel* trustLevel);
 }

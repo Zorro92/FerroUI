@@ -22,7 +22,7 @@
 /// The due time of the timer of the pool, in the unit of `SetThreadpoolTimer`:
 /// a relative time is negative, in hundreds of nanoseconds.
 pub(crate) fn relative_due_time(delay_ms: i64) -> i64 {
-    -(delay_ms.max(0) * 10_000)
+    -delay_ms.max(0).saturating_mul(10_000)
 }
 
 #[cfg(windows)]
@@ -34,6 +34,7 @@ mod imp {
     use crate::interop::delegates::dispatched_handler;
     use crate::interop::win_rt::AgileComPtr;
     use crate::interop::{CoreDispatcherPriority, CoreProcessEventsOption, ICoreDispatcher};
+    use crate::process_end::{end_process, FAILURE_EXIT_CODE};
     use crate::uwp_log;
     use ferroui_base::threading::{
         CancellationToken, DispatcherImplEvent, IControlledDispatcherImpl, IDispatcherImpl,
@@ -169,7 +170,7 @@ mod imp {
         loop_thread: ThreadId,
         clock: Instant,
         due: Cell<Option<i64>>,
-        pool_timer: Option<PoolTimer>,
+        pool_timer: PoolTimer,
         signaled: DispatcherImplEvent,
         timer: DispatcherImplEvent,
     }
@@ -196,24 +197,20 @@ mod imp {
                     std::ptr::null(),
                 )
             };
-            let pool_timer = if timer == 0 {
+            if timer == 0 {
+                let error = std::io::Error::last_os_error();
                 // SAFETY: the reference made above, which no timer holds.
                 unsafe { drop(Arc::from_raw(context)) };
-                uwp_log::error(&format!(
-                    "CreateThreadpoolTimer failed: {}",
-                    std::io::Error::last_os_error()
-                ));
-                None
-            } else {
-                Some(PoolTimer { timer, context })
-            };
+                uwp_log::error(&format!("CreateThreadpoolTimer failed: {error}"));
+                end_process(FAILURE_EXIT_CODE);
+            }
             let this = Rc::new(UwpDispatcherImpl {
                 dispatcher,
                 shared,
                 loop_thread: std::thread::current().id(),
                 clock: Instant::now(),
                 due: Cell::new(None),
-                pool_timer,
+                pool_timer: PoolTimer { timer, context },
                 signaled: DispatcherImplEvent::new(),
                 timer: DispatcherImplEvent::new(),
             });
@@ -226,11 +223,6 @@ mod imp {
         }
 
         fn arm(&self, delay_ms: i64) {
-            let Some(pool_timer) = &self.pool_timer else {
-                // No timer of the pool: the dispatcher is asked again at once.
-                self.shared.post_timer();
-                return;
-            };
             let due = relative_due_time(delay_ms);
             let due = FILETIME {
                 dwLowDateTime: due as u32,
@@ -238,14 +230,12 @@ mod imp {
             };
             // SAFETY: a live timer of the pool and a time of this frame; no
             // period and no window, so the timer is due once at that time.
-            unsafe { SetThreadpoolTimer(pool_timer.timer, &due, 0, 0) };
+            unsafe { SetThreadpoolTimer(self.pool_timer.timer, &due, 0, 0) };
         }
 
         fn disarm(&self) {
-            if let Some(pool_timer) = &self.pool_timer {
-                // SAFETY: a live timer of the pool; no time cancels it.
-                unsafe { SetThreadpoolTimer(pool_timer.timer, std::ptr::null(), 0, 0) };
-            }
+            // SAFETY: a live timer of the pool; no time cancels it.
+            unsafe { SetThreadpoolTimer(self.pool_timer.timer, std::ptr::null(), 0, 0) };
         }
 
         /// The UI thread was told the timer may be due: it is raised when
@@ -266,16 +256,13 @@ mod imp {
 
     impl Drop for UwpDispatcherImpl {
         fn drop(&mut self) {
-            if let Some(pool_timer) = self.pool_timer.take() {
-                // SAFETY: the timer is stopped, its callbacks that run are
-                // waited for, and it is closed; then nothing uses the
-                // reference its context holds, which is released.
-                unsafe {
-                    SetThreadpoolTimer(pool_timer.timer, std::ptr::null(), 0, 0);
-                    WaitForThreadpoolTimerCallbacks(pool_timer.timer, 1);
-                    CloseThreadpoolTimer(pool_timer.timer);
-                    drop(Arc::from_raw(pool_timer.context));
-                }
+            self.disarm();
+            // SAFETY: the timer is stopped. Wait for its callbacks, then
+            // close it and release the reference held by its context.
+            unsafe {
+                WaitForThreadpoolTimerCallbacks(self.pool_timer.timer, 1);
+                CloseThreadpoolTimer(self.pool_timer.timer);
+                drop(Arc::from_raw(self.pool_timer.context));
             }
         }
     }
@@ -310,7 +297,7 @@ mod imp {
             match due_time_in_ms {
                 None => self.disarm(),
                 Some(due) => {
-                    let delay = due - self.elapsed_ms();
+                    let delay = due.saturating_sub(self.elapsed_ms());
                     if delay <= 0 {
                         // Due already: through the dispatcher, never from
                         // here (the dispatcher holds its lock).
@@ -377,5 +364,6 @@ mod tests {
         assert_eq!(-160_000, relative_due_time(16));
         assert_eq!(0, relative_due_time(0));
         assert_eq!(0, relative_due_time(-5));
+        assert_eq!(-i64::MAX, relative_due_time(i64::MAX));
     }
 }

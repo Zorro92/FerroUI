@@ -32,12 +32,17 @@ pub use uwp::*;
 macro_rules! inspectable {
     ($type:ty, $class_name:expr, [$($interface:ty),* $(,)?]) => {
         impl $crate::interop::IInspectableImpl for $type {
-            fn get_iids(&self, iid_count: *mut u32) -> Result<*mut ::ferroui_microcom::Guid, ::ferroui_microcom::HResult> {
-                // SAFETY: the out parameter of the call.
+            fn get_iids(
+                &self,
+                iid_count: *mut u32,
+                iids: *mut *mut ::ferroui_microcom::Guid,
+            ) -> Result<(), ::ferroui_microcom::HResult> {
+                // SAFETY: these are the out parameters of the WinRT call.
                 unsafe {
                     $crate::interop::win_rt::iids(
                         &[$(<$interface as ::ferroui_microcom::Interface>::IID),*],
                         iid_count,
+                        iids,
                     )
                 }
             }
