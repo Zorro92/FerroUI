@@ -96,7 +96,6 @@ $summary | ForEach-Object { Write-Output $_ }
 if ($env:GITHUB_STEP_SUMMARY) {
     @('### Imports of the Xbox package', '', '```') + $summary + @('```') | Add-Content $env:GITHUB_STEP_SUMMARY
 }
-foreach ($line in $summary) {
-    if ($line -match '^  flagged \(desktop only\): (?!none)') { Write-Output "::warning::imports flagged as desktop only: $($line.Substring(26))" }
-}
+# The flags are in the summary above and in the step summary: informative, not an annotation of the
+# run, as the console decides.
 exit 0
