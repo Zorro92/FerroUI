@@ -27,7 +27,7 @@
 //! | D-pad / Left stick | `GamepadDPad*` (203..=206), `GamepadLeftThumbstick*` (211..=214) | `Key::Up`, `Down`, `Left`, `Right` |
 //! | A | `GamepadA` (195) | `Key::Enter` (clicks the focused button; repeats dropped) |
 //! | B | `GamepadB` (196) | `Key::Escape` |
-//! | LB / RB | `GamepadLeftShoulder` (200), `GamepadRightShoulder` (199) | `Key::GamepadLeftShoulder`, `Key::GamepadRightShoulder` |
+//! | LB / RB | `GamepadLeftShoulder` (200), `GamepadRightShoulder` (199) | none yet: the framework has no shoulder keys until upstream #1468; the application gets them through `key_input` |
 //! | View | `GamepadView` (208) | none: the host closes the application |
 //!
 //! Keyboard keys go through the tables of the Windows backend without calling
@@ -113,8 +113,6 @@ pub fn gamepad_key(virtual_key: i32) -> Option<Key> {
         GAMEPAD_DPAD_RIGHT | GAMEPAD_LEFT_THUMBSTICK_RIGHT => Key::Right,
         GAMEPAD_A => Key::Enter,
         GAMEPAD_B => Key::Escape,
-        GAMEPAD_LEFT_SHOULDER => Key::GamepadLeftShoulder,
-        GAMEPAD_RIGHT_SHOULDER => Key::GamepadRightShoulder,
         _ => return None,
     })
 }
@@ -408,14 +406,10 @@ mod tests {
         assert_eq!(Some(Key::Right), gamepad_key(GAMEPAD_LEFT_THUMBSTICK_RIGHT));
         assert_eq!(Some(Key::Enter), gamepad_key(GAMEPAD_A));
         assert_eq!(Some(Key::Escape), gamepad_key(GAMEPAD_B));
-        assert_eq!(
-            Some(Key::GamepadLeftShoulder),
-            gamepad_key(GAMEPAD_LEFT_SHOULDER)
-        );
-        assert_eq!(
-            Some(Key::GamepadRightShoulder),
-            gamepad_key(GAMEPAD_RIGHT_SHOULDER)
-        );
+        // LB and RB wait for the shoulder keys of the framework (upstream
+        // #1468); applications still get them through `key_input`.
+        assert_eq!(None, gamepad_key(GAMEPAD_LEFT_SHOULDER));
+        assert_eq!(None, gamepad_key(GAMEPAD_RIGHT_SHOULDER));
         // The View button closes the application; the others are not mapped.
         assert_eq!(None, gamepad_key(GAMEPAD_VIEW));
         assert_eq!(None, gamepad_key(GAMEPAD_MENU));

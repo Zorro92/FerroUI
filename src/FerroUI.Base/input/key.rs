@@ -397,10 +397,6 @@ pub enum Key {
     MediaTvGuide = 100026,
     /// Remote control Previous Channel
     MediaPreviousChannel = 100027,
-    /// The left shoulder button (bumper) of a gamepad.
-    GamepadLeftShoulder = 200000,
-    /// The right shoulder button (bumper) of a gamepad.
-    GamepadRightShoulder = 200001,
 }
 
 /// The error returned when a string does not name a [`Key`].
@@ -640,8 +636,6 @@ static NAMES: &[(&str, Key)] = &[
     ("MediaSubtitle", Key::MediaSubtitle),
     ("MediaTvGuide", Key::MediaTvGuide),
     ("MediaPreviousChannel", Key::MediaPreviousChannel),
-    ("GamepadLeftShoulder", Key::GamepadLeftShoulder),
-    ("GamepadRightShoulder", Key::GamepadRightShoulder),
 ];
 
 #[allow(non_upper_case_globals)]
@@ -942,8 +936,6 @@ impl Key {
             Key::MediaSubtitle => "MediaSubtitle",
             Key::MediaTvGuide => "MediaTvGuide",
             Key::MediaPreviousChannel => "MediaPreviousChannel",
-            Key::GamepadLeftShoulder => "GamepadLeftShoulder",
-            Key::GamepadRightShoulder => "GamepadRightShoulder",
         }
     }
 
