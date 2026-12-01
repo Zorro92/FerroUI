@@ -44,10 +44,28 @@ if [[ -z "$DIR" ]]; then
       SHA="$(git -C "$ROOT" rev-parse "origin/$BRANCH")"
       echo "Warning: HEAD isn't pushed; deploying origin/$BRANCH (${SHA:0:7}) instead." >&2
     fi
+    # The workflow does not run for a commit that changes documentation alone (paths-ignore in
+    # xbox-uwp.yml; keep DOCS_ONLY equal to it). Every commit from HEAD back to the newest one that
+    # touched anything else builds the same application, so the newest of those with a run is taken.
+    DOCS_ONLY='\.md$|^docs/'
+    CANDIDATES=("$SHA")
+    while (( ${#CANDIDATES[@]} < 50 )); do
+      LAST="${CANDIDATES[-1]}"
+      CHANGED="$(git -C "$ROOT" diff-tree --no-commit-id --name-only -r --root "$LAST")"
+      if [[ -z "$CHANGED" ]] || grep -qvE "$DOCS_ONLY" <<<"$CHANGED"; then break; fi
+      PARENT="$(git -C "$ROOT" rev-parse -q --verify "$LAST^" 2>/dev/null)" || break
+      CANDIDATES+=("$PARENT")
+    done
     for _ in $(seq 40); do
-      RUN_ID="$(gh run list -R "$REPO" --workflow "$WORKFLOW" --branch "$BRANCH" --limit 50 --json databaseId,headSha \
-        | jq -r --arg sha "$SHA" 'map(select(.headSha == $sha)) | first | .databaseId // empty')"
-      [[ -n "$RUN_ID" ]] && break
+      RUNS="$(gh run list -R "$REPO" --workflow "$WORKFLOW" --branch "$BRANCH" --limit 100 --json databaseId,headSha)"
+      for CANDIDATE in "${CANDIDATES[@]}"; do
+        RUN_ID="$(jq -r --arg sha "$CANDIDATE" 'map(select(.headSha == $sha)) | first | .databaseId // empty' <<<"$RUNS")"
+        if [[ -n "$RUN_ID" ]]; then
+          [[ "$CANDIDATE" != "$SHA" ]] && echo "${SHA:0:7} changes only documentation since ${CANDIDATE:0:7}; using that commit's build."
+          SHA="$CANDIDATE"
+          break 2
+        fi
+      done
       sleep 3
     done
     [[ -n "$RUN_ID" ]] || { echo "No run of $WORKFLOW for ${SHA:0:7} after 2 minutes." >&2; exit 1; }

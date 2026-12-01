@@ -8,6 +8,10 @@ name: Xbox UWP
 on:
   push:
     branches: [xbox-uwp]
+    # A change of the documentation alone builds nothing: nothing the build reads is under docs/ or
+    # in a Markdown file. scripts/uwp/deploy-xbox.sh skips such commits with the same list (its
+    # DOCS_ONLY); keep the two equal.
+    paths-ignore: ['**/*.md', 'docs/**']
   workflow_dispatch:
 
 concurrency:
