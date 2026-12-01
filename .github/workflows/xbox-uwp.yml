@@ -1,0 +1,111 @@
+name: Xbox UWP
+
+# The Xbox proof of concept (docs/porting/uwp-xbox.md): the sample samples/XboxController on the
+# UWP host src/Windows/FerroUI.Uwp, built for x86_64-pc-windows-msvc with the static C runtime,
+# packaged as a signed MSIX for an Xbox Series X|S in Developer Mode. The console run is done by
+# hand with scripts/uwp/deploy-xbox.sh; this workflow only builds, packages and inspects.
+
+on:
+  push:
+    branches: [xbox-uwp]
+  workflow_dispatch:
+
+concurrency:
+  group: xbox-uwp-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: 1
+
+jobs:
+  package:
+    name: Build, package and inspect the Xbox sample
+    runs-on: windows-latest
+    # The first run compiles Skia from source (no published binary has the static C runtime, see
+    # "Skia with the static C runtime" below): about an hour on the runner. Later runs take the
+    # archive that run left in the cache.
+    timeout-minutes: 240
+    env:
+      TARGET: x86_64-pc-windows-msvc
+      # The Xbox has no desktop vcruntime140.dll: the C runtime is linked statically into the
+      # executable, and every C and C++ part (mozangle, HarfBuzz, Skia) is compiled with /MT to
+      # match. The flags name the target, so the build scripts (built for the host) keep theirs.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      # As in the Windows job of ci.yml: the MSVC standard library of the image refuses the libclang
+      # bindgen of the ANGLE binding runs on; the bindings are declarations only.
+      BINDGEN_EXTRA_CLANG_ARGS: -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
+      CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+      SAMPLE: xbox-controller
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: xbox-uwp-crt-static
+          cache-on-failure: true
+
+      # Skia with the static C runtime. rust-skia asks for the binary of the key with the suffix
+      # `-static` when `crt-static` is set (skia-bindings, build_support/binary_cache/binaries.rs),
+      # and publishes none for Windows: the bindings then compile Skia from source with /MT
+      # (build_support/platform/windows.rs). That build exports its libraries when
+      # BUILD_ARTIFACTSTAGINGDIRECTORY is set; the step after the build packs them as the archive
+      # of the key, and later runs install it from the cache through a file URL.
+      - name: Restore the Skia archive (static C runtime)
+        id: skia-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .skia-cache
+          key: skia-static-${{ runner.os }}-${{ hashFiles('external/rust-skia-bindings/Cargo.toml', 'external/rust-skia-bindings/.cargo_vcs_info.json') }}-${{ github.run_id }}
+          restore-keys: skia-static-${{ runner.os }}-${{ hashFiles('external/rust-skia-bindings/Cargo.toml', 'external/rust-skia-bindings/.cargo_vcs_info.json') }}-
+      - name: Configure the Skia build
+        run: |
+          mkdir -p .skia-cache "$RUNNER_TEMP/skia-staging"
+          ls -la .skia-cache
+          echo "SKIA_BINARIES_URL=file://$(cygpath -m "$PWD/.skia-cache")/skia-binaries-{key}.tar.gz" >> "$GITHUB_ENV"
+          echo "BUILD_ARTIFACTSTAGINGDIRECTORY=$(cygpath -m "$RUNNER_TEMP/skia-staging")" >> "$GITHUB_ENV"
+          clang --version || true
+
+      - name: Build the sample (release, static C runtime)
+        timeout-minutes: 180
+        run: |
+          start=$(date +%s)
+          if [ -f samples/XboxController/Cargo.toml ]; then
+            cargo build --locked --release --target "$TARGET" -p "$SAMPLE"
+          else
+            # Before the sample exists: the parts that take long (Skia from source, mozangle).
+            cargo build --locked --release --target "$TARGET" -p ferroui-skia -p ferroui-win32
+          fi
+          echo "::notice::built in $(( $(date +%s) - start )) s"
+
+      - name: Keep the Skia archive for the next runs
+        id: skia-archive
+        if: ${{ !cancelled() }}
+        run: |
+          staged="$RUNNER_TEMP/skia-staging/skia-binaries"
+          if [ ! -f "$staged/key.txt" ]; then echo "no Skia export"; echo "new=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          # The export names its key with the commit of this repository; the download asks for the
+          # commit of the published crate (.cargo_vcs_info.json). The rest of the key is the same.
+          crate_hash="$(grep -o '"sha1": *"[0-9a-f]*"' external/rust-skia-bindings/.cargo_vcs_info.json | grep -o '[0-9a-f]\{40\}' | cut -c1-20)"
+          key="$crate_hash-$(cut -d- -f2- < "$staged/key.txt")"
+          archive=".skia-cache/skia-binaries-$key.tar.gz"
+          echo "Skia key: $key"
+          if [ -f "$archive" ]; then echo "the archive was restored from the cache"; echo "new=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          tar -czf "$archive" -C "$RUNNER_TEMP/skia-staging" skia-binaries
+          ls -la .skia-cache
+          echo "new=true" >> "$GITHUB_OUTPUT"
+      - name: Save the Skia archive
+        if: ${{ !cancelled() && steps.skia-archive.outputs.new == 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .skia-cache
+          key: skia-static-${{ runner.os }}-${{ hashFiles('external/rust-skia-bindings/Cargo.toml', 'external/rust-skia-bindings/.cargo_vcs_info.json') }}-${{ github.run_id }}
