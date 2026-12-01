@@ -1,0 +1,127 @@
+//! The delegates the host hands to the system: a COM object of the
+//! delegate's interface over a Rust closure, as the WinUI integration makes
+//! them (`ferroui-winui`, `interop/event_handlers.rs`).
+//!
+//! Every delegate answers to `IAgileObject`: the system may call it, and
+//! release it, on another thread than the one that made it (the suspension
+//! is raised where the system raises it, the work posted to the dispatcher
+//! is made on a thread of the pool). The closures are therefore `Send` and
+//! `Sync`: they carry no state of a thread, and reach the state of the UI
+//! thread through the thread-local values of the host, which another thread
+//! does not see.
+//!
+//! The system calls a delegate through its own frames, which a panic must
+//! not cross: a closure runs under the guard of the Windows backend
+//! (`ferroui_win32::wnd_proc_guard`), which keeps the panic until the loop
+//! of the dispatcher has returned from the system
+//! (`uwp_dispatcher_impl.rs`).
+
+use super::*;
+use ferroui_microcom::{make_com_with, ComPtr, HResult, InterfaceEntry};
+use ferroui_win32::wnd_proc_guard::guard;
+
+macro_rules! delegate {
+    ($(#[$doc:meta])* $name:ident, $interface:ident, $implementation:ident, ($($arg:ident : $ty:ty),*)) => {
+        $(#[$doc])*
+        pub(crate) fn $name(handler: impl Fn($($ty),*) + Send + Sync + 'static) -> ComPtr<$interface> {
+            struct Handler<F>(F);
+
+            impl<F: Fn($($ty),*) + Send + Sync + 'static> $implementation for Handler<F> {
+                fn invoke(&self, $($arg: $ty),*) -> Result<(), HResult> {
+                    guard((), || (self.0)($($arg),*));
+                    Ok(())
+                }
+            }
+
+            impl<F: Fn($($ty),*) + Send + Sync + 'static> IAgileObjectImpl for Handler<F> {}
+
+            make_com_with(Handler(handler), [InterfaceEntry::of::<IAgileObject>()])
+        }
+    };
+}
+
+delegate!(
+    /// `TypedEventHandler<CoreWindow, KeyEventArgs>`: `KeyDown`, `KeyUp`.
+    key_event_handler, TypedEventHandlerCoreWindowKeyEventArgs, TypedEventHandlerCoreWindowKeyEventArgsImpl,
+    (sender: Option<&ICoreWindow>, args: Option<&IKeyEventArgs>)
+);
+
+delegate!(
+    /// `TypedEventHandler<CoreWindow, WindowSizeChangedEventArgs>`: `SizeChanged`.
+    size_changed_handler, TypedEventHandlerCoreWindowWindowSizeChangedEventArgs,
+    TypedEventHandlerCoreWindowWindowSizeChangedEventArgsImpl,
+    (sender: Option<&ICoreWindow>, args: Option<&IWindowSizeChangedEventArgs>)
+);
+
+delegate!(
+    /// `TypedEventHandler<CoreWindow, VisibilityChangedEventArgs>`: `VisibilityChanged`.
+    visibility_changed_handler, TypedEventHandlerCoreWindowVisibilityChangedEventArgs,
+    TypedEventHandlerCoreWindowVisibilityChangedEventArgsImpl,
+    (sender: Option<&ICoreWindow>, args: Option<&IVisibilityChangedEventArgs>)
+);
+
+delegate!(
+    /// `TypedEventHandler<CoreWindow, CoreWindowEventArgs>`: `Closed`.
+    window_closed_handler, TypedEventHandlerCoreWindowCoreWindowEventArgs, TypedEventHandlerCoreWindowCoreWindowEventArgsImpl,
+    (sender: Option<&ICoreWindow>, args: Option<&ICoreWindowEventArgs>)
+);
+
+delegate!(
+    /// `TypedEventHandler<CoreApplicationView, IActivatedEventArgs>`: `Activated`.
+    activated_handler, TypedEventHandlerCoreApplicationViewActivatedEventArgs,
+    TypedEventHandlerCoreApplicationViewActivatedEventArgsImpl,
+    (sender: Option<&ICoreApplicationView>, args: Option<&IInspectable>)
+);
+
+delegate!(
+    /// `EventHandler<SuspendingEventArgs>`: `CoreApplication.Suspending`.
+    suspending_handler, EventHandlerSuspendingEventArgs, EventHandlerSuspendingEventArgsImpl,
+    (sender: Option<&IInspectable>, args: Option<&ISuspendingEventArgs>)
+);
+
+delegate!(
+    /// `EventHandler<Object>`: `CoreApplication.Resuming`, `CoreApplication.Exiting`.
+    object_handler, EventHandlerObject, EventHandlerObjectImpl,
+    (sender: Option<&IInspectable>, args: Option<&IInspectable>)
+);
+
+delegate!(
+    /// `EventHandler<BackRequestedEventArgs>`: `SystemNavigationManager.BackRequested`.
+    back_requested_handler, EventHandlerBackRequestedEventArgs, EventHandlerBackRequestedEventArgsImpl,
+    (sender: Option<&IInspectable>, args: Option<&IBackRequestedEventArgs>)
+);
+
+delegate!(
+    /// `TypedEventHandler<DisplayInformation, Object>`: `DpiChanged`.
+    dpi_changed_handler, TypedEventHandlerDisplayInformationObject, TypedEventHandlerDisplayInformationObjectImpl,
+    (sender: Option<&IDisplayInformation>, args: Option<&IInspectable>)
+);
+
+/// `DispatchedHandler`: work for `CoreDispatcher.RunAsync`, which may be
+/// made on any thread and runs once on the thread of the dispatcher.
+pub(crate) fn dispatched_handler(
+    work: impl FnOnce() + Send + 'static,
+) -> ComPtr<DispatchedHandler> {
+    struct Work(std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>);
+
+    impl DispatchedHandlerImpl for Work {
+        fn invoke(&self) -> Result<(), HResult> {
+            let work = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(work) = work {
+                guard((), work);
+            }
+            Ok(())
+        }
+    }
+
+    impl IAgileObjectImpl for Work {}
+
+    make_com_with(
+        Work(std::sync::Mutex::new(Some(Box::new(work)))),
+        [InterfaceEntry::of::<IAgileObject>()],
+    )
+}

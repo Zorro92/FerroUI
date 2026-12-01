@@ -1,0 +1,387 @@
+//! The platform of the host and the lifetime of its one view, after the
+//! platform of the Linux framebuffer (`ferroui-linuxframebuffer`,
+//! `linux_framebuffer_platform.rs`), which hosts one top-level on a surface
+//! it owns in the same way (docs/porting/uwp-xbox.md, section 3.1).
+//!
+//! `Win32Platform::initialize` is not called: it sets up windows, the
+//! message window, the clipboard, OLE, the awareness of DPI and the
+//! registry, none of which a UWP application has. The platform registers
+//! what a top-level over a host's surface needs: the dispatcher of the
+//! `CoreDispatcher`, a render loop on the UI thread, a cursor factory
+//! without cursors, a keyboard device, the default settings, the hotkeys
+//! and the platform graphics of ANGLE.
+
+#[cfg(windows)]
+pub(crate) use imp::initialize_platform;
+#[cfg(windows)]
+pub use imp::UwpLifetime;
+
+#[cfg(windows)]
+mod imp {
+    use crate::interop::ICoreDispatcher;
+    use crate::uwp_dispatcher_impl::UwpDispatcherImpl;
+    use crate::uwp_log;
+    use ferroui_base::input::platform::{KeyGestureFormatInfo, PlatformHotkeyConfiguration};
+    use ferroui_base::input::{
+        IKeyboardDevice, InputElement, KeyModifiers, KeyboardDevice, StandardCursorType,
+    };
+    use ferroui_base::media::imaging::Bitmap;
+    use ferroui_base::platform::{
+        DefaultPlatformSettings, ICursorFactory, ICursorImpl, IPlatformGraphics, IPlatformSettings,
+        SharedBitmapImpl,
+    };
+    use ferroui_base::reactive::{Disposable, IDisposable};
+    use ferroui_base::rendering::{IRenderLoop, IRenderTimer, RenderLoop, UiThreadRenderTimer};
+    use ferroui_base::threading::{CancellationToken, Dispatcher};
+    use ferroui_base::utilities::HandlerList;
+    use ferroui_base::{FerroLocator, PixelPoint, Ref, Size};
+    use ferroui_controls::application_lifetimes::{
+        ControlledApplicationLifetimeExitEventArgs, ControlledApplicationLifetimeStartupEventArgs,
+        IApplicationLifetime, IControlledApplicationLifetime, ISingleTopLevelApplicationLifetime,
+        ISingleViewApplicationLifetime,
+    };
+    use ferroui_controls::embedding::EmbeddableControlRoot;
+    use ferroui_controls::platform::{IPlatformIconLoader, ITopLevelImpl, IWindowIconImpl};
+    use ferroui_controls::{Control, TopLevel};
+    use ferroui_microcom::ComPtr;
+    use ferroui_win32::open_gl::angle::{AnglePlatformGraphics, AngleWin32PlatformGraphicsFactory};
+    use ferroui_win32::SwapChainTopLevelImpl;
+    use std::any::Any;
+    use std::cell::{Cell, RefCell};
+    use std::collections::HashMap;
+    use std::io;
+    use std::rc::{Rc, Weak};
+    use std::sync::Arc;
+
+    /// The frames per second of the render loop at most. The loop runs only
+    /// while something is dirty (`RenderLoop` stops its timer when no task
+    /// asks for the next tick), and the presentation waits for the vertical
+    /// blank (`Present(1, 0)` of the surface).
+    const FRAMES_PER_SECOND: i32 = 60;
+
+    struct CursorStub;
+
+    impl ICursorImpl for CursorStub {
+        fn dispose(&self) {}
+
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+    }
+
+    /// The cursor factory of a window without a pointer: an Xbox shows no
+    /// cursor unless the application asks for the mouse mode.
+    #[derive(Default)]
+    struct CursorFactoryStub;
+
+    impl ICursorFactory for CursorFactoryStub {
+        fn get_cursor(&self, _cursor_type: StandardCursorType) -> Rc<dyn ICursorImpl> {
+            Rc::new(CursorStub)
+        }
+
+        fn create_cursor(&self, _cursor: &Bitmap, _hot_spot: PixelPoint) -> Rc<dyn ICursorImpl> {
+            Rc::new(CursorStub)
+        }
+    }
+
+    struct IconStub;
+
+    impl IWindowIconImpl for IconStub {
+        fn save(&self, _output_stream: &mut dyn io::Write) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The icon loader of a platform without window icons.
+    #[derive(Default)]
+    struct IconLoaderStub;
+
+    impl IPlatformIconLoader for IconLoaderStub {
+        fn load_icon_from_file(&self, _file_name: &str) -> io::Result<Rc<dyn IWindowIconImpl>> {
+            Ok(Rc::new(IconStub))
+        }
+
+        fn load_icon_from_stream(
+            &self,
+            _stream: &mut dyn io::Read,
+        ) -> io::Result<Rc<dyn IWindowIconImpl>> {
+            Ok(Rc::new(IconStub))
+        }
+
+        fn load_icon_from_bitmap(&self, _bitmap: Arc<SharedBitmapImpl>) -> Rc<dyn IWindowIconImpl> {
+            Rc::new(IconStub)
+        }
+    }
+
+    /// Registers the platform's services with the service locator of the UI
+    /// thread (the thread of the view), whose dispatcher becomes the
+    /// `CoreDispatcher` of the window.
+    ///
+    /// # Panics
+    /// Panics when ANGLE cannot be loaded or no Direct3D 11 device can be
+    /// created: the host has no other renderer.
+    pub(crate) fn initialize_platform(dispatcher: ComPtr<ICoreDispatcher>) {
+        Dispatcher::initialize_ui_thread_dispatcher(UwpDispatcherImpl::new(dispatcher));
+
+        // ANGLE on Direct3D 11 with the device the backend creates on the
+        // first adapter (feature level 11 on an Xbox Series X|S). The
+        // display of the probe is let go; the context of the compositor
+        // creates its display on this thread, which renders.
+        let graphics: Arc<dyn IPlatformGraphics> = match AngleWin32PlatformGraphicsFactory::try_create(None, None) {
+            Some(AnglePlatformGraphics::D3D11(graphics)) => {
+                uwp_log::info(&format!("ANGLE on Direct3D 11 (adapter {:?})", graphics.adapter_luid()));
+                Arc::new(graphics)
+            }
+            Some(AnglePlatformGraphics::D3D9(_)) => panic!("ANGLE gave Direct3D 9, which the host does not render with"),
+            None => panic!(
+                "ANGLE on Direct3D 11 is not available (the reason is logged above); the host has no other renderer. \
+                 Is the feature `angle` of ferroui-uwp on?"
+            ),
+        };
+
+        // The UI thread renders: the swap chain of the window is created,
+        // resized and presented on the thread that owns the window
+        // (core_window_surface.rs).
+        let timer: Arc<dyn IRenderTimer> = Arc::new(UiThreadRenderTimer::new(FRAMES_PER_SECOND));
+        let render_loop: Arc<dyn IRenderLoop> = RenderLoop::from_timer(timer);
+        let keyboard_device: Rc<dyn IKeyboardDevice> = KeyboardDevice::new();
+        let platform_settings: Rc<dyn IPlatformSettings> = Rc::new(DefaultPlatformSettings::new());
+        FerroLocator::current_mutable()
+            .bind::<Arc<dyn IPlatformGraphics>>()
+            .to_constant(Rc::new(graphics))
+            .bind::<Arc<dyn IRenderLoop>>()
+            .to_constant(Rc::new(render_loop))
+            .bind::<dyn ICursorFactory>()
+            .to_transient::<CursorFactoryStub>(|stub| stub)
+            .bind::<dyn IKeyboardDevice>()
+            .to_constant(keyboard_device)
+            .bind::<dyn IPlatformIconLoader>()
+            .to_singleton::<IconLoaderStub>(|stub| stub)
+            .bind::<dyn IPlatformSettings>()
+            .to_constant(platform_settings)
+            .bind_to_self(Rc::new(PlatformHotkeyConfiguration::new(
+                KeyModifiers::CONTROL,
+            )))
+            .bind_to_self(Rc::new(KeyGestureFormatInfo::new(
+                Some(HashMap::new()),
+                "Win",
+                "Ctrl",
+                "Alt",
+                "Shift",
+            )));
+    }
+
+    /// Creates the top-level of the view over the surface of the window: the
+    /// host gives it to the lifetime.
+    pub(crate) type UwpTopLevelFactory = Box<dyn Fn() -> Rc<SwapChainTopLevelImpl>>;
+
+    /// The lifetime of an application on the host: one view, the top-level
+    /// over the window, which shows the main view.
+    pub struct UwpLifetime {
+        this: Weak<UwpLifetime>,
+        create_top_level: UwpTopLevelFactory,
+        top_level_impl: RefCell<Option<Rc<SwapChainTopLevelImpl>>>,
+        top_level: RefCell<Option<Ref<EmbeddableControlRoot>>>,
+        main_view: RefCell<Option<Ref<Control>>>,
+        /// Whether the top-level renders: the window is visible and the
+        /// application is not suspended.
+        rendering: Cell<bool>,
+        cts: CancellationToken,
+        exit_code: Cell<i32>,
+        startup: HandlerList<dyn Fn(&ControlledApplicationLifetimeStartupEventArgs)>,
+        exit: HandlerList<dyn Fn(&ControlledApplicationLifetimeExitEventArgs)>,
+    }
+
+    impl UwpLifetime {
+        pub(crate) fn new(create_top_level: UwpTopLevelFactory) -> Rc<Self> {
+            Rc::new_cyclic(|this| Self {
+                this: this.clone(),
+                create_top_level,
+                top_level_impl: RefCell::new(None),
+                top_level: RefCell::new(None),
+                main_view: RefCell::new(None),
+                rendering: Cell::new(true),
+                cts: CancellationToken::new(),
+                exit_code: Cell::new(0),
+                startup: HandlerList::new(),
+                exit: HandlerList::new(),
+            })
+        }
+
+        /// The token that is cancelled when the application shuts down.
+        pub fn token(&self) -> CancellationToken {
+            self.cts.clone()
+        }
+
+        pub fn exit_code(&self) -> i32 {
+            self.exit_code.get()
+        }
+
+        pub(crate) fn start(&self, args: &[String]) {
+            let e = ControlledApplicationLifetimeStartupEventArgs::new(args.iter().cloned());
+            for (_, handler) in self.startup.snapshot().iter() {
+                handler(&e);
+            }
+        }
+
+        fn subscribe<F: ?Sized + 'static>(
+            &self,
+            select: fn(&Self) -> &HandlerList<F>,
+            handler: Rc<F>,
+        ) -> Rc<dyn IDisposable> {
+            let token = select(self).add(handler);
+            let weak = self.this.clone();
+            Disposable::create(move || {
+                if let Some(this) = weak.upgrade() {
+                    select(&this).remove(token);
+                }
+            })
+        }
+
+        /// The top-level of the swap chain implementation, once it exists.
+        pub(crate) fn top_level_impl(&self) -> Option<Rc<SwapChainTopLevelImpl>> {
+            self.top_level_impl.borrow().clone()
+        }
+
+        fn ensure_top_level(&self) -> Ref<EmbeddableControlRoot> {
+            if let Some(top_level) = self.top_level.borrow().clone() {
+                return top_level;
+            }
+
+            let top_level_impl = (self.create_top_level)();
+            *self.top_level_impl.borrow_mut() = Some(top_level_impl.clone());
+            let platform_impl: Rc<dyn ITopLevelImpl> = top_level_impl;
+            let top_level = EmbeddableControlRoot::with_impl(platform_impl);
+            top_level.prepare();
+            if self.rendering.get() {
+                top_level.start_rendering();
+            }
+            *self.top_level.borrow_mut() = Some(top_level.clone());
+
+            let scope: Ref<InputElement> = top_level.clone().upcast();
+            top_level.focus_manager().set_focus_scope(&scope);
+            top_level
+        }
+
+        /// Starts or stops the rendering of the top-level: stopped while the
+        /// window is hidden and while the application is suspended.
+        pub(crate) fn set_rendering(&self, rendering: bool) {
+            if self.rendering.replace(rendering) == rendering {
+                return;
+            }
+            let top_level = self.top_level.borrow().clone();
+            if let Some(top_level) = top_level {
+                if rendering {
+                    top_level.start_rendering();
+                    top_level.invalidate_visual();
+                } else {
+                    top_level.stop_rendering();
+                }
+            }
+            uwp_log::info(if rendering {
+                "rendering resumes"
+            } else {
+                "rendering stops"
+            });
+        }
+
+        /// The window has the size `size` in effective pixels.
+        pub(crate) fn resize(&self, size: Size) {
+            if let Some(top_level_impl) = self.top_level_impl() {
+                top_level_impl.set_client_size(size);
+            }
+        }
+
+        /// The display has the scale `scaling` (physical pixels per
+        /// effective pixel).
+        pub(crate) fn set_scaling(&self, scaling: f64) {
+            if let Some(top_level_impl) = self.top_level_impl() {
+                top_level_impl.set_render_scaling(scaling);
+            }
+        }
+
+        /// Stops the top-level and lets it go: the end of the application.
+        pub(crate) fn tear_down(&self) {
+            let top_level = self.top_level.borrow_mut().take();
+            if let Some(top_level) = top_level {
+                top_level.stop_rendering();
+                top_level.dispose();
+            }
+            self.top_level_impl.borrow_mut().take();
+            self.main_view.borrow_mut().take();
+        }
+    }
+
+    impl IApplicationLifetime for UwpLifetime {
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+
+        fn as_controlled_application_lifetime(
+            &self,
+        ) -> Option<&dyn IControlledApplicationLifetime> {
+            Some(self)
+        }
+
+        fn as_single_view_application_lifetime(
+            &self,
+        ) -> Option<&dyn ISingleViewApplicationLifetime> {
+            Some(self)
+        }
+
+        fn as_single_top_level_application_lifetime(
+            &self,
+        ) -> Option<&dyn ISingleTopLevelApplicationLifetime> {
+            Some(self)
+        }
+    }
+
+    impl IControlledApplicationLifetime for UwpLifetime {
+        fn startup(
+            &self,
+            handler: Rc<dyn Fn(&ControlledApplicationLifetimeStartupEventArgs)>,
+        ) -> Rc<dyn IDisposable> {
+            self.subscribe(|this| &this.startup, handler)
+        }
+
+        fn exit(
+            &self,
+            handler: Rc<dyn Fn(&ControlledApplicationLifetimeExitEventArgs)>,
+        ) -> Rc<dyn IDisposable> {
+            self.subscribe(|this| &this.exit, handler)
+        }
+
+        /// Raises the exit and ends the loop of the dispatcher; the host
+        /// then stops the framework and ends the process with the code.
+        fn shutdown(&self, exit_code: i32) {
+            if self.cts.is_cancelled() {
+                return;
+            }
+            self.exit_code.set(exit_code);
+            let e = ControlledApplicationLifetimeExitEventArgs::new(exit_code);
+            for (_, handler) in self.exit.snapshot().iter() {
+                handler(&e);
+            }
+            self.exit_code.set(e.application_exit_code());
+            self.cts.cancel();
+        }
+    }
+
+    impl ISingleViewApplicationLifetime for UwpLifetime {
+        fn main_view(&self) -> Option<Ref<Control>> {
+            self.main_view.borrow().clone()
+        }
+
+        fn set_main_view(&self, value: Option<Ref<Control>>) {
+            let top_level = self.ensure_top_level();
+            *self.main_view.borrow_mut() = value.clone();
+            top_level.set_content(value.map(Control::boxed));
+        }
+    }
+
+    impl ISingleTopLevelApplicationLifetime for UwpLifetime {
+        fn top_level(&self) -> Option<Ref<TopLevel>> {
+            Some(self.ensure_top_level().upcast())
+        }
+    }
+}
