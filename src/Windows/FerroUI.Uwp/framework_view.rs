@@ -55,11 +55,12 @@ mod imp {
     use std::rc::Rc;
     use std::sync::{Arc, OnceLock};
 
-    // The function of `main` that starts the Windows Runtime on its thread.
-    #[cfg_attr(not(target_arch = "x86"), link(name = "combase", kind = "raw-dylib"))]
+    // The function of `main` that starts the Windows Runtime on its thread, from the API set of
+    // the Windows Runtime (the certification kit rejects it imported from combase.dll).
+    #[cfg_attr(not(target_arch = "x86"), link(name = "api-ms-win-core-winrt-l1-1-0", kind = "raw-dylib"))]
     #[cfg_attr(
         target_arch = "x86",
-        link(name = "combase", kind = "raw-dylib", import_name_type = "undecorated")
+        link(name = "api-ms-win-core-winrt-l1-1-0", kind = "raw-dylib", import_name_type = "undecorated")
     )]
     extern "system" {
         fn RoInitialize(init_type: i32) -> i32;
