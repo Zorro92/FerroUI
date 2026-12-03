@@ -614,7 +614,7 @@ dependencies = [
 
 [[package]]
 name = "control-catalog-xbox"
-version = "0.6.0"
+version = "0.7.0-preview.1"
 dependencies = [
  "control-catalog",
  "ferroui-base",
@@ -3371,7 +3371,7 @@ dependencies = [
 
 [[package]]
 name = "ferroui-uwp"
-version = "0.6.0"
+version = "0.7.0-preview.1"
 dependencies = [
  "ferroui-base",
  "ferroui-controls",
@@ -8562,7 +8562,7 @@ dependencies = [
 
 [[package]]
 name = "xbox-controller"
-version = "0.6.0"
+version = "0.7.0-preview.1"
 dependencies = [
  "ferroui-base",
  "ferroui-build",
