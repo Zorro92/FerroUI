@@ -292,3 +292,42 @@ to be measured. [Xbox UWP run 46697546956](https://github.com/Zorro92/FerroUI/ac
    page and its measured use.
 6. Open the guide, suspend and resume, and press View to exit. Verify sampling
    pauses when the app is hidden or suspended and resumes when it is visible.
+
+### 8.5 First console run of the catalog **[Console]**
+
+Build `0.1.19.0` (rebased onto 0.7.0-preview.1, run 47045717129), both
+packages driven by hand with a controller on an Xbox Series X:
+
+| | Plain package | Game package (`expandedResources`) |
+|---|---|---|
+| Limit reported by `AppMemoryUsageLimit` | 1024 MiB | 5120 MiB |
+| Usage on Home after start | about 160 MiB | about 160 MiB |
+| Peak during the walk-through | 235 MiB (the custom effects pages) | 314 MiB (Collections & Data, Carousel, 3D) |
+| First frame | about 1.6-1.8 s | about 2.1 s |
+
+The difference between the packages is about the difference of their Skia
+GPU caches (64 MiB and 320 MiB, one sixteenth of each limit). Navigation, the
+pages, the effects and the 3D samples looked and felt the same in both: the
+plain app's limit is enough for the whole catalog. No crash and no error in
+either log. The controls that need no pointer worked with the controller
+(slider, check box, toggle switch, number box spin buttons, menus, flyouts,
+ComboBox, dialogs, the 3D pages' interactive items).
+
+Findings:
+
+1. **Right on a pane item expands its children first.** From the left pane,
+   Right expands an item with children before focus moves into the content,
+   so reaching the cards takes several presses. This is how NavigationView
+   treats Right in WinUI; recorded as expected behaviour.
+2. **Up from a scrolled page lands on the search box.** On a long page (for
+   example Buttons), moving down a few rows scrolls the page; moving back up
+   reaches the search box in the title bar instead of the rows that scrolled
+   out of view above. Possibly the directional focus skips candidates outside
+   the viewport. Under investigation: framework or catalog.
+3. **Focus returns to the left pane after a command bar.** Using the command
+   bar sample moves focus back to the pane instead of to the control that was
+   used. Under investigation: framework (focus restoration) or catalog.
+4. **A binding warning on the ComboBox page.** `[Binding] An error occurred
+   binding Text to SelectedItem.Name at SelectedItem: Value is null.` The
+   sample binds to the selected item's name while nothing is selected; a
+   catalog sample issue, not specific to Xbox.
