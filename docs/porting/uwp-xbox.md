@@ -188,26 +188,18 @@ Measured on a Series X for a plain UWP application (not a game):
 `samples/ControlCatalog.Xbox` uses the catalog's shared `App`, `PageNavigationHost`, and
 WinUI 3 theme in dark mode. Skia draws through ANGLE on the UI thread. The
 wrapper gives the shell a 48-DIP TV margin and supplies Inter and the catalog's
-bundled fallback fonts. The controller sample and both catalog packages can
-be installed together.
+bundled fallback fonts. The controller and catalog packages can be installed together.
 
 | Deploy option | App identity | MSIX artifact |
 |---|---|---|
 | `--app controller` (default) | `FerroUI.XboxController` | `xbox-controller-msix` |
 | `--app catalog` | `FerroUI.ControlCatalog` | `control-catalog-xbox-msix` |
-| `--app catalog-game` | `FerroUI.ControlCatalog.Game` | `control-catalog-xbox-game-msix` |
 
 Use `scripts/uwp/console/deploy-xbox.sh --app catalog` with the same environment as
 in section 5. An optional directory supplies a downloaded package. The script
 checks its manifest identity against the selected app before contacting the
-console. CI builds the catalog executable once, packages both modes with the same
-run version, signs them separately, and runs the import audit and WACK against
-each. Both use `control-catalog-xbox-pdb`. The game package declares the restricted
-`expandedResources` capability, which lets the system grant additional memory and
-CPU resources on Xbox. This variant is for Developer Mode experiments. Xbox Store
-certification rejects the capability.
-[Microsoft app capability declarations](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/app-capability-declarations)
-[Microsoft Game Mode guidance](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/gamemode/game-mode-portal)
+console. CI signs the package, runs the import audit and WACK, and uploads
+the catalog symbols as `control-catalog-xbox-pdb`.
 
 ### 8.1 Controller and platform gaps
 
@@ -260,8 +252,8 @@ The host writes a startup usage and limit reading to `ferroui-uwp.log`. The
 catalog logs the page name, usage and current limit on navigation and once a
 second at background dispatcher priority while the app is visible and
 resumed. Nested pages include their class name. Sampling neither invalidates
-the view nor polls the controller. Check the reported limit on both packages
-after activation. The system may change it after the initial reading.
+the view nor polls the controller. Check the reported limit after activation.
+The system may change it after the initial reading.
 
 ### 8.3 First packaged build **[CI]**
 
@@ -271,13 +263,13 @@ byte-identical executables. The catalog imports the two delay-loaded ANGLE
 and Skia libraries from section 5.1. It has no desktop C runtime imports.
 WACK flagged Supported APIs for all three packages, including
 `CoTaskMemAlloc` from `combase.dll` in the catalog, and Restricted namespace
-for the game package. Console launch and the assigned resource limits remain
-to be measured. [Xbox UWP run 46697546956](https://github.com/Zorro92/FerroUI/actions/runs/46697546956)
+for the game package. Section 8.5 records the later console measurements.
+[Xbox UWP run 46697546956](https://github.com/Zorro92/FerroUI/actions/runs/46697546956)
 
 ### 8.4 Console checks **[Console]**
 
-1. Deploy both catalog variants alongside the controller sample. Start the plain
-   catalog first, verify dark Home draws, and record time to first frame.
+1. Deploy the catalog alongside the controller sample. Start the catalog,
+   verify dark Home draws, and record time to first frame.
 2. Navigate from Home to the tree on the left and back into content with the
    D-pad and left stick. Expand a section, choose a page, and verify that
    holding A activates once. Check that the visible focus survives journal back.
@@ -287,16 +279,16 @@ to be measured. [Xbox UWP run 46697546956](https://github.com/Zorro92/FerroUI/ac
 4. Verify the excluded pages are absent from the list and Home. Try the offline
    QR demo and verify the keyboard gap on a text box.
 5. Visit image, data grid, chart, effect and 3D pages, repeat the route, and leave
-   each variant idle. Compare peak and settled memory and the actual limits in
-   their separate logs. If any page exceeds the plain app's budget, record the
-   page and its measured use.
+   the catalog idle. Compare peak and settled memory with the reported limit.
+   If any page exceeds the app's budget, record the page and its measured use.
 6. Open the guide, suspend and resume, and press View to exit. Verify sampling
    pauses when the app is hidden or suspended and resumes when it is visible.
 
 ### 8.5 First console run of the catalog **[Console]**
 
 Build `0.1.19.0` (rebased onto 0.7.0-preview.1, run 47045717129), both
-packages driven by hand with a controller on an Xbox Series X:
+packages driven by hand with a controller on an Xbox Series X. The game-mode
+package was retired after these measurements.
 
 | | Plain package | Game package (`expandedResources`) |
 |---|---|---|
@@ -322,11 +314,17 @@ Findings:
 2. **Up from a scrolled page lands on the search box.** On a long page (for
    example Buttons), moving down a few rows scrolls the page; moving back up
    reaches the search box in the title bar instead of the rows that scrolled
-   out of view above. Possibly the directional focus skips candidates outside
-   the viewport. Under investigation: framework or catalog.
-3. **Focus returns to the left pane after a command bar.** Using the command
-   bar sample moves focus back to the pane instead of to the control that was
-   used. Under investigation: framework (focus restoration) or catalog.
+   out of view above. A [headless reproduction](../../samples/XboxController/tests/gamepad_scroll_focus.rs)
+   shows that XY focus can rank an outside control ahead of a clipped row.
+   With the outside control unfocusable, Up reaches the row and scrolls it
+   into view.
+3. **Focus returns to the left pane after a command bar.** A
+   [headless reproduction](../../samples/XboxController/tests/gamepad_popup_focus.rs)
+   shows one route to this result. Left can move focus into the navigation
+   pane while the overflow overlay stays open. Back then closes the overlay
+   through the catalog fallback and leaves focus in the pane. Back from a
+   focused overflow command restores logical focus to the overflow button,
+   but the focus ring is hidden.
 4. **A binding warning on the ComboBox page.** `[Binding] An error occurred
    binding Text to SelectedItem.Name at SelectedItem: Value is null.` The
    sample binds to the selected item's name while nothing is selected; a
