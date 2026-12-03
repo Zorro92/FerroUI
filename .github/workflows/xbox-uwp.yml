@@ -134,8 +134,7 @@ jobs:
           $version = "0.1.${{ github.run_number }}.$([int]'${{ github.run_attempt }}' - 1)"
           $packages = @(
             @{ Slug = 'xbox-controller'; Sample = 'XboxController'; Exe = 'xbox-controller'; Logos = 'controller' },
-            @{ Slug = 'control-catalog-xbox'; Sample = 'ControlCatalog.Xbox'; Exe = 'control-catalog-xbox'; Logos = 'catalog' },
-            @{ Slug = 'control-catalog-xbox-game'; Sample = 'ControlCatalog.Xbox'; Exe = 'control-catalog-xbox'; Logos = 'catalog'; Game = $true }
+            @{ Slug = 'control-catalog-xbox'; Sample = 'ControlCatalog.Xbox'; Exe = 'control-catalog-xbox'; Logos = 'catalog' }
           )
           foreach ($package in $packages) {
             $root = Join-Path $env:RUNNER_TEMP $package.Slug
@@ -146,21 +145,6 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'the logos were not made' }
             [xml]$manifest = Get-Content "samples/$($package.Sample)/AppxManifest.xml" -Raw
             $manifest.Package.Identity.Version = $version
-
-            # The game variant can be installed alongside the plain app.
-            if ($package.Game) {
-              $manifest.Package.Identity.Name += '.Game'
-              $manifest.Package.Properties.DisplayName += ' (Game Mode)'
-              $manifest.Package.Applications.Application.VisualElements.DisplayName += ' (Game Mode)'
-              $rescap = 'http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities'
-              $manifest.Package.SetAttribute('xmlns:rescap', $rescap)
-              $manifest.Package.IgnorableNamespaces += ' rescap'
-              $capabilities = $manifest.CreateElement('Capabilities', $manifest.Package.NamespaceURI)
-              $capability = $manifest.CreateElement('rescap', 'Capability', $rescap)
-              $capability.SetAttribute('Name', 'expandedResources')
-              $null = $capabilities.AppendChild($capability)
-              $null = $manifest.Package.AppendChild($capabilities)
-            }
 
             $manifest.Save((Join-Path $root 'AppxManifest.xml'))
             $identity = $manifest.Package.Identity.Name
@@ -229,14 +213,6 @@ jobs:
           path: out/control-catalog-xbox/
           if-no-files-found: error
 
-      - name: Upload the catalog game-mode package
-        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (Node 24)
-        with:
-          name: control-catalog-xbox-game-msix
-          path: out/control-catalog-xbox-game/
-          if-no-files-found: error
-
       - name: Upload the controller symbols
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (Node 24)
@@ -245,7 +221,7 @@ jobs:
           path: target/x86_64-pc-windows-msvc/release/xbox_controller.pdb
           if-no-files-found: warn
 
-      - name: Upload the catalog symbols (both modes)
+      - name: Upload the catalog symbols
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (Node 24)
         with:
