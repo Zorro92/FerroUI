@@ -43,6 +43,8 @@ jq '.[] | select(.name == "external_texture") | [.parameters.format, .parameters
 
 First complete run: Xbox Series X|S, build 0.1.23 (workflow run 47306975733), SDR display at 1920x1080, 59.94 Hz. ANGLE 2.1.19767 (git hash 7b0bc3d196d4) on Direct3D 11 feature level 11_0, OpenGL ES 3.0, maximum texture size 16384. The app's memory limit is 1 GiB (normal app mode). Summary: 75 ok, 22 unsupported, 10 failed; every failure is the expected direct second-device EGLImage attempt.
 
+That run had another app suspended in the background. A second run with no other app resident (only the system shell) gave the same results: the medians of the 96 texture timings differ by 1.5 % (largest single difference 18 %, one 4K RGBA16F path), upload rates by 0.4 % (one 1080p case 15 % lower), and every memory reading within 4 %, with the same DXGI budget (1210 MiB). A suspended app does not affect these measurements.
+
 ### Textures from another device (decoder path)
 
 | Route | BGRA8 | RGBA16F | RGB10A2 | NV12 | P010 |
