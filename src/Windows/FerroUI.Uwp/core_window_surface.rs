@@ -95,14 +95,16 @@ impl WindowMetrics {
 pub(crate) const TRIM_SLOT: usize = 3 + 4 + 5 + 2 + 3;
 
 #[cfg(windows)]
-pub(crate) use imp::*;
+pub use imp::trim_graphics_device;
+#[cfg(windows)]
+pub(crate) use imp::{create_surface, set_window, trim_device};
 
 #[cfg(windows)]
 mod imp {
     use super::{WindowMetrics, TRIM_SLOT};
     use crate::uwp_log;
     use ferroui_base::PixelSize;
-    use ferroui_microcom::{ComPtr, Guid, IUnknown};
+    use ferroui_microcom::{ComPtr, Guid, IUnknown, Interface};
     use ferroui_win32::direct_x::{
         IDXGIFactory2, IDXGISwapChain1, DXGI_ALPHA_MODE, DXGI_SCALING, DXGI_SWAP_CHAIN_DESC1,
     };
