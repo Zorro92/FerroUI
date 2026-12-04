@@ -251,7 +251,7 @@ pub fn measure(
         "initial_write_sync",
         json!({}),
         json!({}),
-        seed.as_ref().map(|()| ()).map_err(|error| Failure {
+        seed.as_ref().copied().map_err(|error| Failure {
             detail: error.detail.clone(),
             ..*error
         }),
