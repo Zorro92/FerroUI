@@ -53,6 +53,17 @@ pub fn record(name: &str, parameters: Value, measurements: Value, result: Result
     })
 }
 
+/// GetData returns S_FALSE while the GPU still owns the query result.
+pub fn query_ready(code: i32) -> Result<bool> {
+    if code < 0 {
+        return Err(Failure {
+            hresult: Some(code as u32),
+            ..Failure::new("GetData")
+        });
+    }
+    Ok(code == 0)
+}
+
 pub fn stats(mut samples: Vec<f64>, unit: &str) -> Value {
     samples.sort_by(f64::total_cmp);
     if samples.is_empty() {
@@ -85,6 +96,19 @@ mod tests {
         assert_eq!(entry["status"], "unsupported");
         assert_eq!(entry["errors"]["hresult"], "0x887A0004");
         assert!(entry["errors"]["gl"].is_null());
+    }
+
+    #[test]
+    fn get_data_distinguishes_pending_queries_from_errors() {
+        assert!(!query_ready(1).expect("S_FALSE is pending"));
+        assert!(query_ready(0).expect("S_OK is ready"));
+        let code = 0x887a0005;
+        assert_eq!(
+            query_ready(code as i32)
+                .expect_err("device removed")
+                .hresult,
+            Some(code)
+        );
     }
 
     #[test]

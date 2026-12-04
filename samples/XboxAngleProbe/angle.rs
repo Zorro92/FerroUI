@@ -148,14 +148,20 @@ impl Display {
             .ok_or_else(|| Failure::new("EGL returned no D3D11 device"))
     }
 
-    fn configs(&self) -> Result<Vec<Config>> {
-        let attrs = [
+    fn configs(&self, float: bool) -> Result<Vec<Config>> {
+        let mut attrs = vec![
             EGL_SURFACE_TYPE,
             EGL_PBUFFER_BIT,
             EGL_RENDERABLE_TYPE,
             EGL_OPENGL_ES2_BIT,
-            EGL_NONE,
         ];
+        if float {
+            attrs.extend([
+                EGL_COLOR_COMPONENT_TYPE_EXT,
+                EGL_COLOR_COMPONENT_TYPE_FLOAT_EXT,
+            ]);
+        }
+        attrs.push(EGL_NONE);
         let mut count = 0;
         if !self
             .egl()
@@ -203,6 +209,15 @@ impl Drop for Display {
         }
         // EGL_ANGLE_device_creation exports a matching release entry point.
         self.api.release_device_angle(self.device);
+        let entry = self.proc(c"eglReleaseThread");
+        if !entry.is_null() {
+            // SAFETY: the named core EGL entry releases this thread's EGL state.
+            unsafe {
+                let release =
+                    std::mem::transmute::<*const c_void, unsafe extern "system" fn() -> u32>(entry);
+                release();
+            }
+        }
     }
 }
 
@@ -218,6 +233,7 @@ pub struct Graphics<'a> {
     pub gl: glow::Context,
     pub es: i32,
     configs: Vec<Config>,
+    float_config_query: Value,
     base_config: Config,
     context: isize,
     base: isize,
@@ -229,7 +245,23 @@ impl<'a> Graphics<'a> {
         if !egl.bind_api(EGL_OPENGL_ES_API) {
             return Err(display.failed("eglBindAPI"));
         }
-        let configs = display.configs()?;
+        let mut configs = display.configs(false)?;
+        let float_config_query = if display.supports("EGL_EXT_pixel_format_float") {
+            match display.configs(true) {
+                Ok(float_configs) => {
+                    let ids: Vec<_> = float_configs.iter().map(Config::id).collect();
+                    for config in float_configs {
+                        if !configs.iter().any(|existing| existing.id == config.id) {
+                            configs.push(config);
+                        }
+                    }
+                    json!({"status": "ok", "egl_config_ids": ids})
+                }
+                Err(error) => json!({"status": "failed", "detail": error.detail, "egl": error.egl}),
+            }
+        } else {
+            json!({"status": "unsupported", "detail": "EGL_EXT_pixel_format_float absent"})
+        };
         let mut last_error = Failure::unsupported("No RGBA8 EGL configuration for ES2 or ES3");
         for es in [3, 2] {
             for config in configs
@@ -266,6 +298,7 @@ impl<'a> Graphics<'a> {
                     es,
                     base_config: *config,
                     configs,
+                    float_config_query,
                     context,
                     base,
                 });
@@ -294,6 +327,7 @@ impl<'a> Graphics<'a> {
                 "gl_extensions": extensions,
                 "requested_es_major": self.es,
                 "max_texture_size_px": self.gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE),
+                "egl_float_config_query": self.float_config_query,
                 "egl_configs": self.configs.iter().map(|c| json!({
                     "id": c.id, "rgba_bits": c.rgba, "float": c.float, "bind_rgba": c.bind_rgba,
                     "surface_flags": c.surfaces, "renderable_flags": c.renderable, "samples": c.samples
@@ -318,6 +352,13 @@ impl<'a> Graphics<'a> {
     pub fn finish(&self) {
         // SAFETY: context is current.
         unsafe { self.gl.finish() };
+    }
+
+    pub fn finish_group(&self) {
+        // SAFETY: the base context is current. Unbind the last program so
+        // a deleted program's executable can be freed before taking a sample.
+        unsafe { self.gl.use_program(None) };
+        self.finish();
     }
 
     pub fn current_base(&self) -> Result {
@@ -408,6 +449,7 @@ impl<'a> Graphics<'a> {
             graphics: self,
             surface,
             bound: false,
+            context: 0,
         })
     }
 
@@ -526,11 +568,34 @@ pub struct Surface<'g, 'd> {
     graphics: &'g Graphics<'d>,
     surface: isize,
     bound: bool,
+    context: isize,
 }
 
 impl Surface<'_, '_> {
     pub fn make_current(&self) -> Result {
         self.graphics.make_current(self.surface)
+    }
+
+    /// Use a dedicated context when the surface has a different EGL config.
+    pub fn make_current_matching(&mut self, config: Config) -> Result {
+        let d = self.graphics.display;
+        let context = d.egl().create_context(
+            d.handle,
+            config.handle,
+            0,
+            &[EGL_CONTEXT_MAJOR_VERSION, self.graphics.es, EGL_NONE],
+        );
+        if context == 0 {
+            return Err(d.failed("eglCreateContext with surface config"));
+        }
+        self.context = context;
+        if !d
+            .egl()
+            .make_current(d.handle, self.surface, self.surface, context)
+        {
+            return Err(d.failed("eglMakeCurrent with surface config"));
+        }
+        Ok(())
     }
 
     pub fn bind_texture(&mut self) -> Result {
@@ -567,6 +632,9 @@ impl Drop for Surface<'_, '_> {
             let _ = self.graphics.current_base();
         }
         d.egl().destroy_surface(d.handle, self.surface);
+        if self.context != 0 {
+            d.egl().destroy_context(d.handle, self.context);
+        }
     }
 }
 

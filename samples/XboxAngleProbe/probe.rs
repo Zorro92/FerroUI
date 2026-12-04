@@ -254,7 +254,7 @@ fn run_cases(window: &RawWindow, report: &mut Report) -> Result {
         ),
     }
 
-    let decoder = Device::create(Some(&device.adapter));
+    let decoder = Device::create(Some(&device.adapter)).map(Rc::new);
     report.case("decoder_device", json!({}), |values| match &decoder {
         Ok(decoder) => {
             *values = decoder.description()?;
@@ -267,15 +267,15 @@ fn run_cases(window: &RawWindow, report: &mut Report) -> Result {
     });
     let hdmi_cleanup = hdmi.as_ref().ok().cloned();
     let trim = device.object.clone();
-    let decoder_trim = decoder.as_ref().ok().map(|device| device.object.clone());
+    let decoder_trim = decoder.as_ref().ok().map(Rc::downgrade);
     window.set_cleanup(move |suspending| {
         if let Some(hdmi) = &hdmi_cleanup {
             restore(hdmi);
         }
         if suspending {
             trim_graphics_device(&trim);
-            if let Some(decoder) = &decoder_trim {
-                trim_graphics_device(decoder);
+            if let Some(decoder) = decoder_trim.as_ref().and_then(std::rc::Weak::upgrade) {
+                trim_graphics_device(&decoder.object);
             }
         }
     });
@@ -360,6 +360,10 @@ fn run_cases(window: &RawWindow, report: &mut Report) -> Result {
         restore(hdmi);
     }
 
+    gfx.finish_group();
+    let after_swap_chains = Memory::sample(Some(&device.adapter));
+    after_swap_chains.report("after_swap_chains", &after_programs, &start, report);
+
     'external: for (width, height) in SIZES {
         for (name, format) in external::FORMATS {
             for route in Route::ALL {
@@ -372,12 +376,28 @@ fn run_cases(window: &RawWindow, report: &mut Report) -> Result {
                     "output_width_px": 1920, "output_height_px": 1080, "frames": external::FRAMES
                 }), |values| {
                     checkpoint(window)?;
-                    external::measure(&gfx, &device, decoder.as_ref().ok(), window,
+                    external::measure(&gfx, &device, decoder.as_deref().ok(), window,
                         Case { format, size: (width, height), route }, values)
                 });
             }
         }
     }
+
+    gfx.finish_group();
+    let after_external = Memory::sample(Some(&device.adapter));
+    after_external.report(
+        "after_external_textures",
+        &after_swap_chains,
+        &start,
+        report,
+    );
+    if let Ok(decoder) = &decoder {
+        if let Ok(context) = d3d::Context::new(&decoder.object) {
+            context.clear_and_flush();
+        }
+        trim_graphics_device(&decoder.object);
+    }
+    drop(decoder);
 
     'upload: for (width, height) in SIZES {
         if window.exiting() {
@@ -402,13 +422,25 @@ fn run_cases(window: &RawWindow, report: &mut Report) -> Result {
             }
         }
     }
-    let after_tests = Memory::sample(Some(&device.adapter));
-    after_tests.report(
+    gfx.finish_group();
+    let after_uploads = Memory::sample(Some(&device.adapter));
+    after_uploads.report("after_uploads", &after_external, &start, report);
+    after_uploads.report(
         "after_all_tests_programs_still_live",
         &after_programs,
         &start,
         report,
     );
+
+    // Delete the linked-program sample, destroy the context and its base
+    // pbuffer, then terminate the display and release EGL thread state.
+    drop(programs);
+    drop(gfx);
+    drop(display);
+    d3d::Context::new(&device.object)?.clear_and_flush();
+    trim_graphics_device(&device.object);
+    let after_cleanup = Memory::sample(Some(&device.adapter));
+    after_cleanup.report("after_cleanup_and_trim", &after_uploads, &start, report);
 
     let mut counts = serde_json::Map::new();
     for status in ["ok", "failed", "unsupported", "interrupted"] {
@@ -425,7 +457,11 @@ fn run_cases(window: &RawWindow, report: &mut Report) -> Result {
     report.add("summary", json!({}), Value::Object(counts), Ok(()));
     if !window.exiting() {
         let mut values = json!({});
-        let summary = presentation::pattern(&gfx, &device, window, "final summary", &mut values);
+        // Recreate only what the summary needs, after the cleanup sample.
+        let summary = Display::new(&device.object).and_then(|display| {
+            let gfx = Graphics::new(&display)?;
+            presentation::pattern(&gfx, &device, window, "final summary", &mut values)
+        });
         let _chain = match summary {
             Ok(chain) => {
                 report.add("summary_presentation", json!({}), values, Ok(()));
