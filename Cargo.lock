@@ -8484,6 +8484,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "xbox-angle-probe"
+version = "0.7.0-preview.1"
+dependencies = [
+ "ferroui-microcom",
+ "ferroui-opengl",
+ "ferroui-uwp",
+ "ferroui-win32",
+ "glow",
+ "half",
+ "serde_json",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "xbox-controller"
 version = "0.7.0-preview.1"
 dependencies = [

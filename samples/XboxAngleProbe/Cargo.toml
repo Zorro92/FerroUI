@@ -1,0 +1,26 @@
+[package]
+name = "xbox-angle-probe"
+description = "Phase A video and presentation measurements for ANGLE on Xbox"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "xbox-angle-probe"
+path = "main.rs"
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+serde_json.workspace = true
+ferroui-microcom.workspace = true
+ferroui-opengl.workspace = true
+ferroui-uwp = { workspace = true, features = ["angle"] }
+ferroui-win32.workspace = true
+glow = "=0.17.0"
+half = "=2.7.1"
+windows-sys = { workspace = true, features = ["Win32_Foundation"] }
