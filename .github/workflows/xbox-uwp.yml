@@ -1,13 +1,13 @@
 name: Xbox UWP
 
-# The controller sample and ControlCatalog on the UWP host (docs/porting/uwp-xbox.md),
+# The Xbox samples on the UWP host (docs/porting/uwp-xbox.md),
 # built for x86_64-pc-windows-msvc with the static C runtime and packaged as signed MSIX
 # files for Xbox Series X|S in Developer Mode. The console run is done by
 # hand with scripts/uwp/console/deploy-xbox.sh; this workflow only builds, packages and inspects.
 
 on:
   push:
-    branches: [xbox-uwp]
+    branches: [xbox-uwp, xbox-angle-probe]
     # A change of the documentation, or of the scripts run against the console by hand
     # (scripts/uwp/console), alone builds nothing: no step of the build reads them. The scripts of
     # the steps (scripts/uwp/*.ps1, make-logos.py) still start a run. scripts/uwp/console/deploy-xbox.sh
@@ -94,10 +94,10 @@ jobs:
 
       - name: Build the samples (release, static C runtime)
         timeout-minutes: 180
-        run: cargo build --locked --release --target "$TARGET" -p xbox-controller -p control-catalog-xbox
+        run: cargo build --locked --release --target "$TARGET" -p xbox-controller -p control-catalog-xbox -p xbox-angle-probe
 
       - name: Clippy of the host and samples (warnings are errors)
-        run: cargo clippy --locked --release --no-deps --target "$TARGET" -p ferroui-uwp -p xbox-controller -p control-catalog-xbox -- -D warnings
+        run: cargo clippy --locked --release --no-deps --target "$TARGET" -p ferroui-uwp -p xbox-controller -p control-catalog-xbox -p xbox-angle-probe -- -D warnings
 
       - name: Keep the Skia archive for the next runs
         id: skia-archive
@@ -134,7 +134,8 @@ jobs:
           $version = "0.1.${{ github.run_number }}.$([int]'${{ github.run_attempt }}' - 1)"
           $packages = @(
             @{ Slug = 'xbox-controller'; Sample = 'XboxController'; Exe = 'xbox-controller'; Logos = 'controller' },
-            @{ Slug = 'control-catalog-xbox'; Sample = 'ControlCatalog.Xbox'; Exe = 'control-catalog-xbox'; Logos = 'catalog' }
+            @{ Slug = 'control-catalog-xbox'; Sample = 'ControlCatalog.Xbox'; Exe = 'control-catalog-xbox'; Logos = 'catalog' },
+            @{ Slug = 'xbox-angle-probe'; Sample = 'XboxAngleProbe'; Exe = 'xbox-angle-probe'; Logos = 'controller' }
           )
           foreach ($package in $packages) {
             $root = Join-Path $env:RUNNER_TEMP $package.Slug
@@ -228,3 +229,11 @@ jobs:
           name: control-catalog-xbox-pdb
           path: target/x86_64-pc-windows-msvc/release/control_catalog_xbox.pdb
           if-no-files-found: warn
+
+      - name: Upload the ANGLE probe package
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (Node 24)
+        with:
+          name: xbox-angle-probe-msix
+          path: out/xbox-angle-probe/
+          if-no-files-found: error
