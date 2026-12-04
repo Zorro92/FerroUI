@@ -38,6 +38,8 @@ pub mod debug_server;
 mod framework_view;
 mod process_end;
 mod uwp_dispatcher_impl;
+#[cfg(windows)]
+mod uwp_gamepad;
 mod uwp_input;
 mod uwp_log;
 mod uwp_platform;
@@ -45,6 +47,7 @@ mod uwp_platform;
 #[cfg(windows)]
 pub use app_data::{app_memory_usage, app_memory_usage_limit, log_app_memory};
 pub use app_data::{mebibytes, suggested_gpu_cache_bytes};
+pub use ferroui_base::input::{GamepadButtons, GamepadMotors, GamepadState};
 #[cfg(windows)]
 pub use core_window_surface::trim_graphics_device;
 #[cfg(windows)]

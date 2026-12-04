@@ -151,3 +151,9 @@ pub(crate) fn dispatched_handler(
         [InterfaceEntry::of::<IAgileObject>()],
     )
 }
+
+delegate!(
+    /// `EventHandler<Gamepad>`: controller arrival and removal.
+    gamepad_event_handler, EventHandlerGamepad, EventHandlerGamepadImpl,
+    (sender: Option<&IInspectable>, args: Option<&IGamepad>)
+);

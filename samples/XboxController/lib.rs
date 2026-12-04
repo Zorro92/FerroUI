@@ -1,18 +1,18 @@
 //! The view of the Xbox sample, written with the builders of `ferroui-view`: a diagram of the
-//! controller drawn with shapes, a 3 by 3 grid of nine buttons, and a line with the last input and
-//! the memory of the application (docs/porting/uwp-xbox.md, section 4).
+//! controller drawn with shapes, a 3 by 3 grid of nine buttons, and a status line
+//! (docs/porting/uwp-xbox.md, section 5).
 //!
-//! Every part of the controller has a pressed state, a signal of [`ControllerState`], which the
-//! key events of the window set ([`ControllerState::on_key`]): on an Xbox every button of the
-//! controller arrives as a key with its own virtual key. The layout is for a window of 1920 by
+//! The grid and last-input history use key events. The diagram also accepts raw gamepad
+//! readings for stick positions, trigger pressure and buttons. The layout is for 1920 by
 //! 1080 effective pixels with a TV-safe margin of 5 % on each side.
 
-use ferroui_base::input::{KeyModifiers, NavigationMethod};
+use ferroui_base::input::{GamepadButtons, GamepadState, KeyModifiers, NavigationMethod};
 use ferroui_base::layout::{HorizontalAlignment, VerticalAlignment};
 use ferroui_base::media::{FontWeight, TextAlignment};
 use ferroui_controls::primitives::UniformGrid;
 use ferroui_controls::Button;
 use ferroui_view::prelude::*;
+use ferroui_view::reactive::batch;
 
 /// The width and height of the window the layout is made for, in effective pixels.
 pub const DESIGN_WIDTH: f64 = 1920.0;
@@ -103,6 +103,16 @@ impl ControllerButton {
             ControllerButton::Menu => "Menu",
         }
     }
+
+    fn analog_flag(self) -> Option<GamepadButtons> {
+        match self {
+            Self::X => Some(GamepadButtons::X),
+            Self::Y => Some(GamepadButtons::Y),
+            Self::Menu => Some(GamepadButtons::MENU),
+            Self::View => Some(GamepadButtons::VIEW),
+            _ => None,
+        }
+    }
 }
 
 /// An input of the controller the line of the last input names: a part of the diagram, or a
@@ -145,6 +155,31 @@ impl ControllerInput {
     }
 }
 
+const LEFT_DEAD_ZONE: f64 = 0.24;
+const RIGHT_DEAD_ZONE: f64 = 0.27;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct StickPosition {
+    raw: [f64; 2],
+    /// The dot stays inside the circle even if both axes report full travel.
+    dot: [f64; 2],
+    outside_dead_zone: bool,
+}
+
+impl StickPosition {
+    fn new(raw: [f64; 2], dead_zone: f64) -> Self {
+        let [x, y] = raw;
+        let radius = x.hypot(y);
+        let scale = radius.max(1.0);
+        Self {
+            raw,
+            // WinRT's positive Y points up; the canvas's points down.
+            dot: [x / scale, -y / scale],
+            outside_dead_zone: radius > dead_zone,
+        }
+    }
+}
+
 /// The state the view shows: whether each part of the controller is pressed, the last input and
 /// the memory of the application. The signals are handles: the state is `Copy`.
 #[derive(Clone, Copy)]
@@ -163,6 +198,13 @@ pub struct ControllerState {
     pub last_input: Signal<Option<String>>,
     /// The memory the application uses, in mebibytes, once it has been read.
     pub memory_mib: Signal<Option<u64>>,
+    pub reading_hz: Signal<u32>,
+    gamepad_count: Signal<usize>,
+    analog_buttons: Signal<GamepadButtons>,
+    left_stick: Signal<StickPosition>,
+    right_stick: Signal<StickPosition>,
+    left_trigger: Signal<f64>,
+    right_trigger: Signal<f64>,
     /// A button of the grid was clicked during the key event being handled: the framework has
     /// the key before [`on_key`](Self::on_key), so the key-down of A that clicked keeps
     /// `A → button N` rather than `A`. Every key event clears it.
@@ -188,6 +230,13 @@ impl ControllerState {
             menu: signal(false),
             last_input: signal(None),
             memory_mib: signal(None),
+            reading_hz: signal(0),
+            gamepad_count: signal(0),
+            analog_buttons: signal(GamepadButtons::empty()),
+            left_stick: signal(StickPosition::default()),
+            right_stick: signal(StickPosition::default()),
+            left_trigger: signal(0.0),
+            right_trigger: signal(0.0),
             click_in_event: signal(false),
             initial_button: NodeRef::new(),
             buttons: NodeRef::new(),
@@ -243,13 +292,41 @@ impl ControllerState {
         }
     }
 
-    /// Clears every part's pressed state: the window lost the input (deactivated, hidden or
+    /// Clears the key-driven pressed state when the window loses its input (deactivated, hidden or
     /// suspended), and a key that is down may never report its key-up.
     pub fn clear_pressed(&self) {
         self.click_in_event.set_if_changed(false);
         for button in ControllerButton::ALL {
             self.pressed(button).set_if_changed(false);
         }
+    }
+
+    /// Uses the first controller for the diagram and the snapshot's count
+    /// for the status line. An empty list clears the analog display.
+    pub fn on_gamepad(&self, readings: &[GamepadState]) {
+        let reading = readings.first().copied().unwrap_or_default();
+        batch(|| {
+            self.gamepad_count.set_if_changed(reading.count);
+            self.analog_buttons.set_if_changed(reading.buttons);
+            self.left_stick
+                .set_if_changed(StickPosition::new(reading.left_stick, LEFT_DEAD_ZONE));
+            self.right_stick
+                .set_if_changed(StickPosition::new(reading.right_stick, RIGHT_DEAD_ZONE));
+            self.left_trigger.set_if_changed(reading.left_trigger);
+            self.right_trigger.set_if_changed(reading.right_trigger);
+            if readings.is_empty() {
+                self.reading_hz.set_if_changed(0);
+            }
+        });
+    }
+
+    fn diagram_pressed(self, button: ControllerButton) -> bool {
+        if let Some(flag) = button.analog_flag() {
+            if self.gamepad_count.get() != 0 {
+                return self.analog_buttons.get().contains(flag);
+            }
+        }
+        self.pressed(button).get()
     }
 
     /// Gives button 5 the focus as from the controller, so that its focus visual shows, unless
@@ -276,10 +353,15 @@ impl Default for ControllerState {
 }
 
 /// The text of the status line.
-pub fn status_text(last_input: Option<&str>, memory_mib: Option<u64>) -> String {
+pub fn status_text(
+    last_input: Option<&str>,
+    memory_mib: Option<u64>,
+    reading_hz: u32,
+    gamepad_count: usize,
+) -> String {
     let memory = memory_mib.map_or_else(|| "…".to_owned(), |mib| mib.to_string());
     format!(
-        "Last input: {} · Memory: {memory} MiB",
+        "Last input: {} · Memory: {memory} MiB · Reading rate: {reading_hz} Hz · Gamepads: {gamepad_count}",
         last_input.unwrap_or("<none>")
     )
 }
@@ -323,7 +405,7 @@ fn dpad_part(
 
 /// A face button: a circle of its colour with its letter, white while pressed.
 fn face_button(
-    pressed: Signal<bool>,
+    pressed: impl Fn() -> bool + Copy + 'static,
     name: &'static str,
     letter: &'static str,
     colour: &'static str,
@@ -341,9 +423,9 @@ fn face_button(
                 .name(name)
                 .width(2.0 * RADIUS)
                 .height(2.0 * RADIUS)
-                .stroke(move || if pressed.get() { colour } else { OUTLINE })
+                .stroke(move || if pressed() { colour } else { OUTLINE })
                 .stroke_thickness(3.0)
-                .fill(move || if pressed.get() { PRESSED } else { colour }),
+                .fill(move || if pressed() { PRESSED } else { colour }),
         )
         .child(
             text_block()
@@ -353,37 +435,137 @@ fn face_button(
                 .font_size(24.0)
                 .font_weight(FontWeight::Bold)
                 .text_alignment(TextAlignment::Center)
-                .foreground(move || if pressed.get() { colour } else { "#FFFFFF" }),
+                .foreground(move || if pressed() { colour } else { "#FFFFFF" }),
         )
         .into()
 }
 
-/// A small button of the middle of the controller (View, Menu).
-fn small_button(pressed: Signal<bool>, name: &'static str, left: f64, top: f64) -> Element {
-    rectangle()
-        .name(name)
-        .width(40.0)
-        .height(24.0)
+/// A labeled button on the controller body or above it.
+fn small_button(
+    pressed: impl Fn() -> bool + Copy + 'static,
+    name: &'static str,
+    left: f64,
+    top: f64,
+) -> Element {
+    const WIDTH: f64 = 60.0;
+    canvas()
         .canvas_left(left)
         .canvas_top(top)
-        .radius_x(12.0)
-        .radius_y(12.0)
-        .stroke(OUTLINE)
-        .stroke_thickness(2.0)
-        .fill(move || if pressed.get() { PRESSED } else { PART })
+        .width(WIDTH)
+        .height(27.0)
+        .child(
+            rectangle()
+                .name(name)
+                .width(WIDTH)
+                .height(27.0)
+                .radius_x(12.0)
+                .radius_y(12.0)
+                .stroke(OUTLINE)
+                .stroke_thickness(2.0)
+                .fill(move || if pressed() { PRESSED } else { PART }),
+        )
+        .child(
+            text_block()
+                .width(WIDTH)
+                .canvas_top(2.0)
+                .text(name)
+                .foreground(move || if pressed() { BODY } else { PRESSED })
+                .text_alignment(TextAlignment::Center)
+                .font_size(17.0),
+        )
         .into()
 }
 
-/// A thumbstick: decoration, it has no pressed state.
-fn stick(cx: f64, cy: f64) -> Element {
-    ellipse()
-        .width(84.0)
-        .height(84.0)
-        .canvas_left(cx - 42.0)
-        .canvas_top(cy - 42.0)
-        .stroke(OUTLINE)
-        .stroke_thickness(3.0)
-        .fill("#1E1E1E")
+/// Shows raw travel and the point at which it leaves the radial dead zone.
+fn stick(
+    state: Signal<StickPosition>,
+    pressed: impl Fn() -> bool + 'static,
+    label: &'static str,
+    dead_zone: f64,
+    cx: f64,
+    cy: f64,
+) -> Element {
+    const RADIUS: f64 = 42.0;
+    const DOT: f64 = 5.0;
+    let dead_zone_radius = (RADIUS - DOT) * dead_zone;
+    canvas()
+        .canvas_left(cx - RADIUS)
+        .canvas_top(cy - RADIUS)
+        .width(2.0 * RADIUS)
+        .height(2.0 * RADIUS + 24.0)
+        .child(
+            ellipse()
+                .width(2.0 * RADIUS)
+                .height(2.0 * RADIUS)
+                .stroke(OUTLINE)
+                .stroke_thickness(3.0)
+                .fill("#1E1E1E"),
+        )
+        .child(
+            ellipse()
+                .width(2.0 * dead_zone_radius)
+                .height(2.0 * dead_zone_radius)
+                .canvas_left(RADIUS - dead_zone_radius)
+                .canvas_top(RADIUS - dead_zone_radius)
+                .stroke(OUTLINE)
+                .stroke_thickness(1.0),
+        )
+        .child(
+            ellipse()
+                .width(DOT * 2.0)
+                .height(DOT * 2.0)
+                .canvas_left(move || (RADIUS - DOT) * (1.0 + state.get().dot[0]))
+                .canvas_top(move || (RADIUS - DOT) * (1.0 + state.get().dot[1]))
+                .fill(move || {
+                    if pressed() {
+                        "#70E075"
+                    } else if state.get().outside_dead_zone {
+                        PRESSED
+                    } else {
+                        OUTLINE
+                    }
+                }),
+        )
+        .child(
+            text_block()
+                .width(200.0)
+                .canvas_left(RADIUS - 100.0)
+                .canvas_top(2.0 * RADIUS + 4.0)
+                .font_size(16.0)
+                .text_alignment(TextAlignment::Center)
+                .text(move || {
+                    let [x, y] = state.get().raw;
+                    format!("{label}  x {x:+.2}  y {y:+.2}")
+                }),
+        )
+        .into()
+}
+
+fn trigger_bar(pressure: Signal<f64>, label: &'static str, x: f64) -> Element {
+    const WIDTH: f64 = 148.0;
+    canvas()
+        .canvas_left(x)
+        .width(WIDTH)
+        .height(41.0)
+        .child(
+            text_block()
+                .font_size(18.0)
+                .text(move || format!("{label} {:.0}%", pressure.get() * 100.0)),
+        )
+        .child(
+            rectangle()
+                .width(WIDTH)
+                .height(14.0)
+                .canvas_top(27.0)
+                .fill(PART),
+        )
+        .child(
+            rectangle()
+                .width(move || WIDTH * pressure.get())
+                .height(14.0)
+                .canvas_top(27.0)
+                .fill(PRESSED),
+        )
         .into()
 }
 
@@ -408,8 +590,14 @@ pub fn controller_diagram(state: ControllerState) -> Element {
                 .stroke(OUTLINE)
                 .stroke_thickness(4.0),
         )
-        .child(stick(190.0, 190.0))
-        .child(stick(480.0, 290.0))
+        .child(trigger_bar(state.left_trigger, "LT", 126.0))
+        .child(trigger_bar(state.right_trigger, "RT", 486.0))
+        .child(small_button(move || state.analog_buttons.get().contains(GamepadButtons::LEFT_SHOULDER), "LB", 126.0, 54.0))
+        .child(small_button(move || state.analog_buttons.get().contains(GamepadButtons::RIGHT_SHOULDER), "RB", 574.0, 54.0))
+        .child(stick(state.left_stick, move || state.analog_buttons.get().contains(GamepadButtons::LEFT_STICK), "LS", LEFT_DEAD_ZONE, 160.0, 193.0))
+        .child(stick(state.right_stick, move || state.analog_buttons.get().contains(GamepadButtons::RIGHT_STICK), "RS", RIGHT_DEAD_ZONE, 467.0, 273.0))
+        .child(text_block().width(DIAGRAM_WIDTH).canvas_top(506.0).font_size(18.0)
+            .text_alignment(TextAlignment::Center).text("Hold LB and squeeze LT or RT to test vibration"))
         // The D-pad, centred on (280, 290), with its four parts.
         .child(
             rectangle()
@@ -423,13 +611,13 @@ pub fn controller_diagram(state: ControllerState) -> Element {
         .child(dpad_part(state.dpad_down, "DPadDown", 262.0, 306.0, 36.0, 42.0))
         .child(dpad_part(state.dpad_left, "DPadLeft", 222.0, 272.0, 42.0, 36.0))
         .child(dpad_part(state.dpad_right, "DPadRight", 296.0, 272.0, 42.0, 36.0))
-        .child(small_button(state.view, "View", 320.0, 168.0))
-        .child(small_button(state.menu, "Menu", 400.0, 168.0))
+        .child(small_button(move || state.diagram_pressed(ControllerButton::View), "View", 310.0, 155.0))
+        .child(small_button(move || state.diagram_pressed(ControllerButton::Menu), "Menu", 388.0, 155.0))
         // The face buttons, centred on (570, 200).
-        .child(face_button(state.y, "Y", "Y", YELLOW, 570.0, 140.0))
-        .child(face_button(state.x, "X", "X", BLUE, 510.0, 200.0))
-        .child(face_button(state.b, "B", "B", RED, 630.0, 200.0))
-        .child(face_button(state.a, "A", "A", GREEN, 570.0, 260.0))
+        .child(face_button(move || state.diagram_pressed(ControllerButton::Y), "Y", "Y", YELLOW, 570.0, 140.0))
+        .child(face_button(move || state.diagram_pressed(ControllerButton::X), "X", "X", BLUE, 510.0, 200.0))
+        .child(face_button(move || state.diagram_pressed(ControllerButton::B), "B", "B", RED, 630.0, 200.0))
+        .child(face_button(move || state.diagram_pressed(ControllerButton::A), "A", "A", GREEN, 570.0, 260.0))
         .into()
 }
 
@@ -506,7 +694,12 @@ pub fn xbox_controller_view(state: ControllerState) -> Element {
                         .margin((0.0, 24.0, 0.0, 0.0))
                         .font_size(28.0)
                         .text(move || {
-                            status_text(state.last_input.get().as_deref(), state.memory_mib.get())
+                            status_text(
+                                state.last_input.get().as_deref(),
+                                state.memory_mib.get(),
+                                state.reading_hz.get(),
+                                state.gamepad_count.get(),
+                            )
                         }),
                 ),
         )
@@ -520,13 +713,69 @@ mod tests {
     #[test]
     fn the_status_line() {
         assert_eq!(
-            "Last input: <none> · Memory: … MiB",
-            status_text(None, None)
+            "Last input: <none> · Memory: … MiB · Reading rate: 0 Hz · Gamepads: 0",
+            status_text(None, None, 0, 0)
         );
         assert_eq!(
-            "Last input: A · Memory: 212 MiB",
-            status_text(Some("A"), Some(212))
+            "Last input: A · Memory: 212 MiB · Reading rate: 12 Hz · Gamepads: 2",
+            status_text(Some("A"), Some(212), 12, 2)
         );
+    }
+
+    #[test]
+    fn stick_dots_show_drift_and_remain_inside_the_circle() {
+        let left = StickPosition::new([0.23, 0.0], LEFT_DEAD_ZONE);
+        assert_eq!([0.23, 0.0], left.dot);
+        assert!(!left.outside_dead_zone);
+        assert!(StickPosition::new([0.25, 0.0], LEFT_DEAD_ZONE).outside_dead_zone);
+        assert!(!StickPosition::new([0.25, 0.0], RIGHT_DEAD_ZONE).outside_dead_zone);
+        let corner = StickPosition::new([1.0, 1.0], RIGHT_DEAD_ZONE);
+        assert!((corner.dot[0].hypot(corner.dot[1]) - 1.0).abs() < 1e-12);
+        assert!(corner.dot[0] > 0.0 && corner.dot[1] < 0.0);
+    }
+
+    #[test]
+    fn the_analog_snapshot_updates_the_diagram_without_changing_last_input() {
+        let state = ControllerState::new();
+        state.on_key(virtual_keys::GAMEPAD_Y, true, false);
+        let buttons = GamepadButtons::X
+            | GamepadButtons::MENU
+            | GamepadButtons::VIEW
+            | GamepadButtons::LEFT_SHOULDER
+            | GamepadButtons::RIGHT_SHOULDER
+            | GamepadButtons::LEFT_STICK
+            | GamepadButtons::RIGHT_STICK;
+        state.on_gamepad(&[
+            GamepadState {
+                count: 2,
+                buttons,
+                left_stick: [0.5, 0.0],
+                right_stick: [0.0, -1.0],
+                left_trigger: 0.25,
+                right_trigger: 0.75,
+                ..Default::default()
+            },
+            GamepadState {
+                index: 1,
+                count: 2,
+                ..Default::default()
+            },
+        ]);
+        assert_eq!(2, state.gamepad_count.get_untracked());
+        assert_eq!(buttons, state.analog_buttons.get_untracked());
+        assert!(state.diagram_pressed(ControllerButton::X));
+        assert!(state.diagram_pressed(ControllerButton::Menu));
+        assert!(state.diagram_pressed(ControllerButton::View));
+        assert!(!state.diagram_pressed(ControllerButton::Y));
+        assert_eq!(Some("Y".to_owned()), state.last_input.get_untracked());
+        assert_eq!([0.5, 0.0], state.left_stick.get_untracked().dot);
+        assert_eq!([0.0, 1.0], state.right_stick.get_untracked().dot);
+        assert_eq!(0.25, state.left_trigger.get_untracked());
+        assert_eq!(0.75, state.right_trigger.get_untracked());
+        state.on_gamepad(&[]);
+        assert_eq!(0, state.gamepad_count.get_untracked());
+        assert_eq!(StickPosition::default(), state.left_stick.get_untracked());
+        assert!(state.diagram_pressed(ControllerButton::Y));
     }
 
     #[test]
@@ -612,7 +861,9 @@ mod tests {
         }
         let status = find::<TextBlock>(&root, "Status");
         assert_eq!(
-            Some("Last input: <none> · Memory: … MiB".to_owned()),
+            Some(
+                "Last input: <none> · Memory: … MiB · Reading rate: 0 Hz · Gamepads: 0".to_owned()
+            ),
             status.text()
         );
 
@@ -630,7 +881,10 @@ mod tests {
         assert_ne!(released, fill("DPadUp"));
         assert_eq!(released, fill("DPadDown"));
         assert_eq!(
-            Some("Last input: D-pad up · Memory: 180 MiB".to_owned()),
+            Some(
+                "Last input: D-pad up · Memory: 180 MiB · Reading rate: 0 Hz · Gamepads: 0"
+                    .to_owned()
+            ),
             status.text()
         );
     }
@@ -849,13 +1103,19 @@ mod tests {
         // D-pad Right, then A while Right is held: A clicks button 6.
         view.key(virtual_keys::GAMEPAD_DPAD_RIGHT, true, false);
         assert_eq!(
-            Some("Last input: D-pad right · Memory: … MiB".to_owned()),
+            Some(
+                "Last input: D-pad right · Memory: … MiB · Reading rate: 0 Hz · Gamepads: 0"
+                    .to_owned()
+            ),
             view.status()
         );
         assert!(view.state.dpad_right.get_untracked());
         view.key(virtual_keys::GAMEPAD_A, true, false);
         assert_eq!(
-            Some("Last input: A → button 6 · Memory: … MiB".to_owned()),
+            Some(
+                "Last input: A → button 6 · Memory: … MiB · Reading rate: 0 Hz · Gamepads: 0"
+                    .to_owned()
+            ),
             view.status()
         );
         assert!(view.state.a.get_untracked() && view.state.dpad_right.get_untracked());
@@ -863,7 +1123,10 @@ mod tests {
         view.key(virtual_keys::GAMEPAD_DPAD_RIGHT, false, true);
         view.key(virtual_keys::GAMEPAD_A, false, true);
         assert_eq!(
-            Some("Last input: A → button 6 · Memory: … MiB".to_owned()),
+            Some(
+                "Last input: A → button 6 · Memory: … MiB · Reading rate: 0 Hz · Gamepads: 0"
+                    .to_owned()
+            ),
             view.status()
         );
 
@@ -871,7 +1134,10 @@ mod tests {
         view.key(virtual_keys::GAMEPAD_A, true, false);
         view.key(virtual_keys::GAMEPAD_DPAD_DOWN, true, false);
         assert_eq!(
-            Some("Last input: D-pad down · Memory: … MiB".to_owned()),
+            Some(
+                "Last input: D-pad down · Memory: … MiB · Reading rate: 0 Hz · Gamepads: 0"
+                    .to_owned()
+            ),
             view.status()
         );
         assert!(find::<Button>(&view.root, "Button9").is_focused());
@@ -882,7 +1148,10 @@ mod tests {
         view.press(virtual_keys::GAMEPAD_LEFT_THUMBSTICK_LEFT);
         assert!(find::<Button>(&view.root, "Button8").is_focused());
         assert_eq!(
-            Some("Last input: Left stick left · Memory: … MiB".to_owned()),
+            Some(
+                "Last input: Left stick left · Memory: … MiB · Reading rate: 0 Hz · Gamepads: 0"
+                    .to_owned()
+            ),
             view.status()
         );
 
@@ -890,7 +1159,7 @@ mod tests {
         view.key(virtual_keys::GAMEPAD_X, true, false);
         assert!(view.state.x.get_untracked());
         assert_eq!(
-            Some("Last input: X · Memory: … MiB".to_owned()),
+            Some("Last input: X · Memory: … MiB · Reading rate: 0 Hz · Gamepads: 0".to_owned()),
             view.status()
         );
         view.key(virtual_keys::GAMEPAD_X, false, true);
@@ -912,7 +1181,10 @@ mod tests {
         view.key(virtual_keys::GAMEPAD_A, false, true);
         assert_eq!(1, clicks.get());
         assert_eq!(
-            Some("Last input: A → button 5 · Memory: … MiB".to_owned()),
+            Some(
+                "Last input: A → button 5 · Memory: … MiB · Reading rate: 0 Hz · Gamepads: 0"
+                    .to_owned()
+            ),
             view.status()
         );
         view.press(virtual_keys::GAMEPAD_A);

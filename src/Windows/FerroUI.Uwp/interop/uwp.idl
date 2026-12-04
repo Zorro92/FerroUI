@@ -810,8 +810,7 @@ interface IHdmiDisplayInformationStatics : IInspectable
     HRESULT GetForCurrentView([out, retval] IHdmiDisplayInformation** information);
 }
 
-// Windows.Gaming.Input.GamepadReading and the injection factory that consumes it.
-// The returned IInspectable is passed to InjectGamepadInput as the default interface.
+// Windows.Gaming.Input.GamepadReading, shared by polling and input injection.
 struct GamepadReading
 {
     UINT64 Timestamp;
@@ -824,6 +823,48 @@ struct GamepadReading
     DOUBLE RightThumbstickY;
 }
 
+struct GamepadVibration
+{
+    DOUBLE LeftMotor;
+    DOUBLE RightMotor;
+    DOUBLE LeftTrigger;
+    DOUBLE RightTrigger;
+}
+
+[uuid(bc7bb43c-0a69-3903-9e9d-a50f86a45de5)]
+interface IGamepad : IInspectable
+{
+    [propget] HRESULT Vibration([out, retval] GamepadVibration* value);
+    [propput] HRESULT Vibration(GamepadVibration value);
+    HRESULT GetCurrentReading([out, retval] GamepadReading* value);
+}
+
+// Windows.Foundation.Collections.IVectorView<Gamepad>. Only the leading slots are used.
+[uuid(eb97bb69-09c9-5a99-86b2-3e36085284d4)]
+interface IVectorViewGamepad : IInspectable
+{
+    HRESULT GetAt(UINT32 index, [out, retval] IGamepad** value);
+    [propget] HRESULT Size([out, retval] UINT32* value);
+}
+
+// Windows.Foundation.EventHandler<Gamepad>.
+[uuid(8a7639ee-624a-501a-bb53-562d1ec11b52)]
+interface EventHandlerGamepad : IUnknown
+{
+    HRESULT Invoke(IInspectable* sender, IGamepad* args);
+}
+
+[uuid(8bbce529-d49c-39e9-9560-e47dde96b7c8)]
+interface IGamepadStatics : IInspectable
+{
+    HRESULT add_GamepadAdded(EventHandlerGamepad* handler, [out, retval] EventRegistrationToken* token);
+    HRESULT remove_GamepadAdded(EventRegistrationToken token);
+    HRESULT add_GamepadRemoved(EventHandlerGamepad* handler, [out, retval] EventRegistrationToken* token);
+    HRESULT remove_GamepadRemoved(EventRegistrationToken token);
+    [propget] HRESULT Gamepads([out, retval] IVectorViewGamepad** value);
+}
+
+// The returned IInspectable is passed to InjectGamepadInput as the default interface.
 [uuid(59596876-6c39-4ec4-8b2a-29ef7de18aca)]
 interface IInjectedInputGamepadInfoFactory : IInspectable
 {

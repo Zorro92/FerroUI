@@ -29,7 +29,7 @@
 #[cfg(all(windows, feature = "debug-server"))]
 pub(crate) use imp::run_on_ui_thread;
 #[cfg(windows)]
-pub(crate) use imp::{cleanup_raw, is_ui_thread};
+pub(crate) use imp::{cleanup_raw, is_ui_thread, poll_gamepads, queue_gamepad_refresh};
 #[cfg(windows)]
 pub use imp::{run_app, run_raw_app, RawWindow};
 
@@ -425,6 +425,10 @@ mod imp {
             work();
             return;
         }
+        post_to_ui_thread(what, work);
+    }
+
+    fn post_to_ui_thread(what: &'static str, work: impl FnOnce() + Send + 'static) {
         match UI_DISPATCHER.get() {
             Some(dispatcher) => {
                 if let Err(error) = dispatcher.get().run_async(
@@ -436,6 +440,22 @@ mod imp {
             }
             None => uwp_log::warn(&format!("{what} before the window: nothing to do")),
         }
+    }
+
+    /// Post even from the UI thread. WinRT can report hotplug during a
+    /// controller call, where refreshing the list would reenter polling.
+    pub(crate) fn queue_gamepad_refresh() {
+        post_to_ui_thread("Gamepad hotplug", || {
+            if let Some(lifetime) = with_host(|host| host.lifetime()).flatten() {
+                lifetime.refresh_gamepads();
+            }
+        });
+    }
+
+    pub(crate) fn poll_gamepads(from_frame: bool) -> bool {
+        with_host(|host| host.lifetime())
+            .flatten()
+            .is_some_and(|lifetime| lifetime.poll_gamepads(from_frame))
     }
 
     /// `CoreApplication.Suspending`: rendering stops and the device is
@@ -477,6 +497,9 @@ mod imp {
         }
 
         fn unsubscribe_events(&self) {
+            if let Some(lifetime) = self.lifetime() {
+                lifetime.close_gamepads();
+            }
             let subscriptions = std::mem::take(&mut *self.subscriptions.borrow_mut());
             for unsubscribe in subscriptions.into_iter().rev() {
                 unsubscribe();

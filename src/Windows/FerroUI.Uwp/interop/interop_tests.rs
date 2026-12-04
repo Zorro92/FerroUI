@@ -192,6 +192,8 @@ fn the_structures_have_the_layout_of_the_abi() {
     assert_eq!(8, size_of::<Size>());
     assert_eq!(8, size_of::<EventRegistrationToken>());
     assert_eq!(8, size_of::<DateTime>());
+    assert_eq!(32, size_of::<GamepadVibration>());
+    assert_eq!(24, std::mem::offset_of!(GamepadVibration, right_trigger));
     #[cfg(target_pointer_width = "64")]
     {
         assert_eq!(64, size_of::<GamepadReading>());
@@ -209,6 +211,13 @@ fn the_slots_of_the_methods_the_host_calls() {
     use std::mem::{offset_of, size_of};
     let slot = size_of::<usize>();
     // IUnknown (3) and IInspectable (3) come first.
+    assert_eq!(6 * slot, offset_of!(IGamepadVtbl, Vibration));
+    assert_eq!(7 * slot, offset_of!(IGamepadVtbl, SetVibration));
+    assert_eq!(8 * slot, offset_of!(IGamepadVtbl, GetCurrentReading));
+    assert_eq!(10 * slot, offset_of!(IGamepadStaticsVtbl, Gamepads));
+    assert_eq!(6 * slot, offset_of!(IVectorViewGamepadVtbl, GetAt));
+    assert_eq!(7 * slot, offset_of!(IVectorViewGamepadVtbl, Size));
+    assert_eq!(3 * slot, offset_of!(EventHandlerGamepadVtbl, Invoke));
     assert_eq!(6 * slot, offset_of!(IInputInjectorStaticsVtbl, TryCreate));
     assert_eq!(
         6 * slot,

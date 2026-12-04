@@ -20,8 +20,9 @@ pub use imp::UwpLifetime;
 mod imp {
     use crate::interop::ICoreDispatcher;
     use crate::uwp_dispatcher_impl::UwpDispatcherImpl;
+    use crate::uwp_gamepad::{self, GamepadSource};
     use crate::uwp_input::KeyInput;
-    use crate::uwp_log;
+    use crate::{uwp_log, GamepadMotors, GamepadState};
     use ferroui_base::input::platform::{KeyGestureFormatInfo, PlatformHotkeyConfiguration};
     use ferroui_base::input::{
         IKeyboardDevice, InputElement, KeyModifiers, KeyboardDevice, StandardCursorType,
@@ -45,7 +46,7 @@ mod imp {
     use ferroui_controls::platform::{IPlatformIconLoader, ITopLevelImpl, IWindowIconImpl};
     use ferroui_controls::primitives::AdornerLayer;
     use ferroui_controls::{Control, TopLevel};
-    use ferroui_microcom::ComPtr;
+    use ferroui_microcom::{ComPtr, HResult};
     use ferroui_win32::open_gl::angle::{AnglePlatformGraphics, AngleWin32PlatformGraphicsFactory};
     use ferroui_win32::SwapChainTopLevelImpl;
     use std::any::Any;
@@ -203,7 +204,12 @@ mod imp {
         active_changed: HandlerList<dyn Fn(bool)>,
         input_active_changed: HandlerList<dyn Fn(bool)>,
         key_input: HandlerList<dyn Fn(&KeyInput)>,
+        gamepads: RefCell<Option<GamepadSource>>,
+        gamepad_reading: HandlerList<GamepadHandler>,
+        gamepads_closed: Cell<bool>,
     }
+
+    type GamepadHandler = dyn Fn(&UwpLifetime, &[GamepadState]);
 
     impl UwpLifetime {
         pub(crate) fn new(create_top_level: UwpTopLevelFactory) -> Rc<Self> {
@@ -224,6 +230,9 @@ mod imp {
                 active_changed: HandlerList::new(),
                 input_active_changed: HandlerList::new(),
                 key_input: HandlerList::new(),
+                gamepads: RefCell::new(None),
+                gamepad_reading: HandlerList::new(),
+                gamepads_closed: Cell::new(false),
             })
         }
 
@@ -316,6 +325,90 @@ mod imp {
             self.subscribe(|this| &this.key_input, handler)
         }
 
+        /// Opts into Gamepad polling on the UI thread. Call after platform
+        /// initialization. The source is otherwise left uninitialized.
+        pub fn enable_gamepad_input(&self) -> Result<(), HResult> {
+            if self.gamepads_closed.get() {
+                return Err(HResult::OBJECTDISPOSED);
+            }
+            if self.gamepads.borrow().is_some() {
+                return Ok(());
+            }
+            self.gamepads.replace(Some(GamepadSource::new()?));
+            self.refresh_gamepads();
+            Ok(())
+        }
+
+        /// Subscribes on the UI thread to changed snapshots of the current
+        /// controller list, with an empty snapshot on last disconnect.
+        /// Subscribe before enabling input to receive the initial snapshot.
+        pub fn gamepad_reading(&self, handler: Rc<GamepadHandler>) -> Rc<dyn IDisposable> {
+            self.subscribe(|this| &this.gamepad_reading, handler)
+        }
+
+        /// The measured sampling rate over the last completed window of
+        /// roughly one second. Zero while inactive or before the first window.
+        pub fn gamepad_reading_rate(&self) -> f64 {
+            self.gamepads
+                .borrow()
+                .as_ref()
+                .map_or(0.0, GamepadSource::reading_rate)
+        }
+
+        /// Sets the four motors of a controller from the latest snapshot.
+        /// Indices are valid until a topology change. A deactivated window
+        /// cannot start vibration.
+        pub fn set_vibration(&self, index: usize, motors: GamepadMotors) -> Result<(), HResult> {
+            if !self.is_input_active() {
+                return Err(HResult::INVALIDOPERATION);
+            }
+            self.gamepads
+                .borrow()
+                .as_ref()
+                .ok_or(HResult::INVALIDOPERATION)?
+                .set_vibration(index, motors)
+        }
+
+        pub(crate) fn refresh_gamepads(&self) {
+            if !self.is_active() {
+                return;
+            }
+            let result = self.gamepads.borrow().as_ref().map(GamepadSource::refresh);
+            match result {
+                Some(Ok(0)) => self.raise_gamepad_reading(&[]),
+                Some(Err(error)) => uwp_log::warn(&format!("Enumerating Gamepads failed: {error}")),
+                _ => {}
+            }
+        }
+
+        pub(crate) fn poll_gamepads(&self, from_frame: bool) -> bool {
+            let readings = self
+                .gamepads
+                .borrow()
+                .as_ref()
+                .and_then(|pads| pads.poll(from_frame));
+            if let Some(readings) = readings {
+                self.raise_gamepad_reading(&readings);
+                !self.gamepads_closed.get() && self.is_active()
+            } else {
+                false
+            }
+        }
+
+        fn raise_gamepad_reading(&self, readings: &[GamepadState]) {
+            for (_, handler) in self.gamepad_reading.snapshot().iter() {
+                if self.gamepads_closed.get() || !self.is_active() {
+                    break;
+                }
+                handler(self, readings);
+            }
+        }
+
+        pub(crate) fn close_gamepads(&self) {
+            self.gamepads_closed.set(true);
+            self.gamepads.borrow_mut().take();
+        }
+
         /// Raises a key event of the window to the application.
         pub(crate) fn raise_key_input(&self, input: &KeyInput) {
             // A key event means the window has the input, should its
@@ -353,6 +446,9 @@ mod imp {
             } else {
                 "the root is inactive"
             });
+            if !input_active && self.gamepads.borrow().is_some() {
+                uwp_gamepad::stop_vibration();
+            }
             if self.cts.is_cancelled() {
                 return;
             }
@@ -417,6 +513,11 @@ mod imp {
             if self.rendering.replace(rendering) == rendering {
                 return;
             }
+            if !rendering {
+                if let Some(pads) = self.gamepads.borrow().as_ref() {
+                    pads.pause();
+                }
+            }
             let top_level = self.top_level.borrow().clone();
             if let Some(top_level) = top_level {
                 if rendering {
@@ -440,6 +541,9 @@ mod imp {
                 handler(rendering);
             }
             self.update_input_active();
+            if rendering {
+                self.refresh_gamepads();
+            }
         }
 
         /// The window has the size `size` in effective pixels.
@@ -514,6 +618,7 @@ mod imp {
             if self.cts.is_cancelled() {
                 return;
             }
+            self.close_gamepads();
             self.exit_code.set(exit_code);
             let e = ControlledApplicationLifetimeExitEventArgs::new(exit_code);
             for (_, handler) in self.exit.snapshot().iter() {
