@@ -346,8 +346,11 @@ mod imp {
             self.subscribe(|this| &this.gamepad_reading, handler)
         }
 
-        /// The measured sampling rate over the last completed window of
-        /// roughly one second. Zero while inactive or before the first window.
+        /// Reads of the controllers per second over the last completed window
+        /// of roughly one second: 12.5 while they rest (the idle timer), up to
+        /// the frame rate while input changes. Frames requested for other
+        /// reasons do not read them while they rest. Zero while inactive or
+        /// before the first window.
         pub fn gamepad_reading_rate(&self) -> f64 {
             self.gamepads
                 .borrow()

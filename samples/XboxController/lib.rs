@@ -6,7 +6,9 @@
 //! readings for stick positions, trigger pressure and buttons. The layout is for 1920 by
 //! 1080 effective pixels with a TV-safe margin of 5 % on each side.
 
-use ferroui_base::input::{GamepadButtons, GamepadState, KeyModifiers, NavigationMethod};
+use ferroui_base::input::{
+    follow_active_gamepad, GamepadButtons, GamepadState, KeyModifiers, NavigationMethod,
+};
 use ferroui_base::layout::{HorizontalAlignment, VerticalAlignment};
 use ferroui_base::media::{FontWeight, TextAlignment};
 use ferroui_controls::primitives::UniformGrid;
@@ -200,6 +202,10 @@ pub struct ControllerState {
     pub memory_mib: Signal<Option<u64>>,
     pub reading_hz: Signal<u32>,
     gamepad_count: Signal<usize>,
+    /// The index of the pad the diagram and the rumble test follow.
+    followed_pad: Signal<Option<usize>>,
+    /// The snapshot before the last, to see which pad changed.
+    previous_readings: Signal<Vec<GamepadState>>,
     analog_buttons: Signal<GamepadButtons>,
     left_stick: Signal<StickPosition>,
     right_stick: Signal<StickPosition>,
@@ -232,6 +238,8 @@ impl ControllerState {
             memory_mib: signal(None),
             reading_hz: signal(0),
             gamepad_count: signal(0),
+            followed_pad: signal(None),
+            previous_readings: signal(Vec::new()),
             analog_buttons: signal(GamepadButtons::empty()),
             left_stick: signal(StickPosition::default()),
             right_stick: signal(StickPosition::default()),
@@ -301,12 +309,27 @@ impl ControllerState {
         }
     }
 
-    /// Uses the first controller for the diagram and the snapshot's count
-    /// for the status line. An empty list clears the analog display.
-    pub fn on_gamepad(&self, readings: &[GamepadState]) {
-        let reading = readings.first().copied().unwrap_or_default();
+    /// Follows the controller whose input changed most recently
+    /// ([`follow_active_gamepad`]) for the diagram, and the snapshot's count
+    /// for the status line. Returns the followed reading, which the rumble
+    /// test drives. An empty list clears the analog display.
+    pub fn on_gamepad(&self, readings: &[GamepadState]) -> Option<GamepadState> {
+        let followed = self.previous_readings.with_untracked(|previous| {
+            follow_active_gamepad(
+                self.followed_pad.get_untracked(),
+                previous,
+                readings,
+                GAMEPAD_EPSILON,
+            )
+        });
+        self.previous_readings.set(readings.to_vec());
+        let reading = followed
+            .and_then(|index| readings.get(index))
+            .copied()
+            .unwrap_or_default();
         batch(|| {
-            self.gamepad_count.set_if_changed(reading.count);
+            self.followed_pad.set_if_changed(followed);
+            self.gamepad_count.set_if_changed(readings.len());
             self.analog_buttons.set_if_changed(reading.buttons);
             self.left_stick
                 .set_if_changed(StickPosition::new(reading.left_stick, LEFT_DEAD_ZONE));
@@ -318,6 +341,7 @@ impl ControllerState {
                 self.reading_hz.set_if_changed(0);
             }
         });
+        followed.map(|_| reading)
     }
 
     fn diagram_pressed(self, button: ControllerButton) -> bool {
@@ -352,16 +376,23 @@ impl Default for ControllerState {
     }
 }
 
-/// The text of the status line.
+/// The change of a stick or trigger that counts as input when choosing the
+/// followed pad: the host's own epsilon for publishing a snapshot.
+const GAMEPAD_EPSILON: f64 = 0.005;
+
+/// The text of the status line. The followed pad is numbered from 1.
 pub fn status_text(
     last_input: Option<&str>,
     memory_mib: Option<u64>,
     reading_hz: u32,
     gamepad_count: usize,
+    followed_pad: Option<usize>,
 ) -> String {
     let memory = memory_mib.map_or_else(|| "…".to_owned(), |mib| mib.to_string());
+    let followed =
+        followed_pad.map_or_else(String::new, |index| format!(" (showing {})", index + 1));
     format!(
-        "Last input: {} · Memory: {memory} MiB · Reading rate: {reading_hz} Hz · Gamepads: {gamepad_count}",
+        "Last input: {} · Memory: {memory} MiB · Reading rate: {reading_hz} Hz · Gamepads: {gamepad_count}{followed}",
         last_input.unwrap_or("<none>")
     )
 }
@@ -597,7 +628,7 @@ pub fn controller_diagram(state: ControllerState) -> Element {
         .child(stick(state.left_stick, move || state.analog_buttons.get().contains(GamepadButtons::LEFT_STICK), "LS", LEFT_DEAD_ZONE, 160.0, 193.0))
         .child(stick(state.right_stick, move || state.analog_buttons.get().contains(GamepadButtons::RIGHT_STICK), "RS", RIGHT_DEAD_ZONE, 467.0, 273.0))
         .child(text_block().width(DIAGRAM_WIDTH).canvas_top(506.0).font_size(18.0)
-            .text_alignment(TextAlignment::Center).text("Hold LB and squeeze LT or RT to test vibration"))
+            .text_alignment(TextAlignment::Center).text("Squeeze LT or RT holding LB for the main motors, RB for the trigger motors"))
         // The D-pad, centred on (280, 290), with its four parts.
         .child(
             rectangle()
@@ -699,6 +730,7 @@ pub fn xbox_controller_view(state: ControllerState) -> Element {
                                 state.memory_mib.get(),
                                 state.reading_hz.get(),
                                 state.gamepad_count.get(),
+                                state.followed_pad.get(),
                             )
                         }),
                 ),
@@ -714,12 +746,35 @@ mod tests {
     fn the_status_line() {
         assert_eq!(
             "Last input: <none> · Memory: … MiB · Reading rate: 0 Hz · Gamepads: 0",
-            status_text(None, None, 0, 0)
+            status_text(None, None, 0, 0, None)
         );
         assert_eq!(
-            "Last input: A · Memory: 212 MiB · Reading rate: 12 Hz · Gamepads: 2",
-            status_text(Some("A"), Some(212), 12, 2)
+            "Last input: A · Memory: 212 MiB · Reading rate: 12 Hz · Gamepads: 3 (showing 2)",
+            status_text(Some("A"), Some(212), 12, 3, Some(1))
         );
+    }
+
+    #[test]
+    fn the_diagram_follows_the_pad_that_changed_last() {
+        let state = ControllerState::new();
+        let rest: Vec<GamepadState> = (0..3)
+            .map(|index| GamepadState {
+                index,
+                count: 3,
+                ..Default::default()
+            })
+            .collect();
+        assert_eq!(None, state.on_gamepad(&rest));
+        let mut third = rest.clone();
+        third[2].right_trigger = 0.5;
+        let followed = state.on_gamepad(&third);
+        assert_eq!(Some(2), followed.map(|pad| pad.index));
+        assert_eq!(0.5, state.right_trigger.get_untracked());
+        let mut first = third.clone();
+        first[0].buttons = GamepadButtons::RIGHT_SHOULDER;
+        assert_eq!(Some(0), state.on_gamepad(&first).map(|pad| pad.index));
+        assert_eq!(0.0, state.right_trigger.get_untracked());
+        assert_eq!(Some(0), state.followed_pad.get_untracked());
     }
 
     #[test]
@@ -762,6 +817,7 @@ mod tests {
             },
         ]);
         assert_eq!(2, state.gamepad_count.get_untracked());
+        assert_eq!(Some(0), state.followed_pad.get_untracked());
         assert_eq!(buttons, state.analog_buttons.get_untracked());
         assert!(state.diagram_pressed(ControllerButton::X));
         assert!(state.diagram_pressed(ControllerButton::Menu));
@@ -772,8 +828,9 @@ mod tests {
         assert_eq!([0.0, 1.0], state.right_stick.get_untracked().dot);
         assert_eq!(0.25, state.left_trigger.get_untracked());
         assert_eq!(0.75, state.right_trigger.get_untracked());
-        state.on_gamepad(&[]);
+        assert_eq!(None, state.on_gamepad(&[]));
         assert_eq!(0, state.gamepad_count.get_untracked());
+        assert_eq!(None, state.followed_pad.get_untracked());
         assert_eq!(StickPosition::default(), state.left_stick.get_untracked());
         assert!(state.diagram_pressed(ControllerButton::Y));
     }

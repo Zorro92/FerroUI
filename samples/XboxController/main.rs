@@ -185,12 +185,20 @@ mod app {
                 if session.stopped.get() {
                     return;
                 }
-                session.state.on_gamepad(readings);
-                if let Some(pad) = readings.first().filter(|_| lifetime.is_input_active()) {
+                let followed = session.state.on_gamepad(readings);
+                // The rumble test drives the pad the diagram follows: LB maps
+                // the triggers to the main motors, RB to the impulse
+                // triggers. Releasing a shoulder stops its motors. The host
+                // logs a failure; the sample has nothing to add.
+                if let Some(pad) = followed.filter(|_| lifetime.is_input_active()) {
                     let mut motors = GamepadMotors::default();
                     if pad.buttons.contains(GamepadButtons::LEFT_SHOULDER) {
                         motors.left_motor = pad.left_trigger;
                         motors.right_motor = pad.right_trigger;
+                    }
+                    if pad.buttons.contains(GamepadButtons::RIGHT_SHOULDER) {
+                        motors.left_trigger = pad.left_trigger;
+                        motors.right_trigger = pad.right_trigger;
                     }
                     let _ = lifetime.set_vibration(pad.index, motors);
                 }

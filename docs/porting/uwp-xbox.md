@@ -150,13 +150,38 @@ returns. This costs one dispatcher wake and one WinRT read per controller
 per idle poll, with up to roughly 80 ms before the first sample from rest.
 Polls add no rendering while input is steady. Polling stops when the
 window is hidden or suspended, and when the controller list is empty.
+
+While the controllers rest, frame ticks do not read them. The render loop
+runs the poll task on every tick, whoever asked for the frame, and the
+sample's once-a-second status update (memory and rate text) costs a short
+burst of compositor ticks. The first version read the pads on those ticks
+too, so a resting controller showed about 19 Hz on the console instead of
+12.5 Hz. Now only the idle timer reads resting pads: a resting controller
+costs 12.5 reads per second and no frames. `gamepad_reading_rate()` counts
+reads of the controllers, not frames: 12.5 Hz (shown as 12) at rest, up to
+the frame rate while input changes.
+
+The host logs through `uwp_log`: one info line per controller-list change
+(`Gamepads: 1 → 3`), a warning when `GetCurrentReading` fails for a pad
+(the first failure, then at most one per 10 s with the count in between,
+and an info line once it reads again), and a warning when `SetVibration`
+fails, limited the same way. A pad whose read fails keeps its last state in
+the snapshot; the warning says so. Nothing is logged per poll.
 Applications that keep the default have no gamepad subscriptions or polls.
 [Windows Gamepad API](https://learn.microsoft.com/en-us/uwp/api/windows.gaming.input.gamepad)
 
 The sample draws raw stick values and radial dead-zone rings at 0.24 and
 0.27, fills trigger bars from the measured pressure, and shows LB, RB, LS,
-RS, X, Y, Menu and View flags from the first connected pad. Hold LB to
-drive the left and right main motors with the corresponding triggers.
+RS, X, Y, Menu and View flags from the pad whose input changed most
+recently. It starts on the first pad that has input, keeps a pad while the
+others rest (a drifting stick that does not move is no change), and starts
+over when the controller list changes. The platform-free
+`follow_active_gamepad` in `ferroui-base` makes that choice, with the host's
+0.005 epsilon. The status line shows the pad, numbered from 1:
+`Gamepads: 3 (showing 2)`. The rumble test drives the same pad: hold LB to
+drive the left and right main motors with the corresponding triggers, and
+RB to drive the left and right impulse-trigger motors the same way.
+Releasing a shoulder stops its motors.
 The existing memory timer also displays the measured poll rate. D-pad
 and stick navigation, A clicks, and View shutdown still use CoreWindow
 keys. View can close the sample before a poll sees it.
