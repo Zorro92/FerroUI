@@ -236,6 +236,7 @@ mod imp {
         std::panic::set_hook(Box::new(move |info| {
             #[cfg(feature = "debug-server")]
             crate::debug_server::release_on_panic();
+            crate::uwp_gamepad::stop_vibration();
             crate::framework_view::cleanup_raw(false);
             let message = info
                 .payload()

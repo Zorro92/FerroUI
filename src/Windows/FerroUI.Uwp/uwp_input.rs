@@ -3,7 +3,7 @@
 //! On an Xbox every button of the controller arrives as a key of the window:
 //! `CoreWindow.KeyDown` and `KeyUp` with the gamepad's virtual keys
 //! (`GamepadA`, `GamepadDPad*`, `GamepadLeftThumbstick*`, `GamepadView`, and
-//! the others). The host needs no other source of controller input.
+//! the others). The analog source in `uwp_gamepad.rs` is separate from this path.
 //!
 //! * **Keys into FerroUI**: each mapped key becomes a `RawKeyEventArgs` with
 //!   `KeyDeviceType::Gamepad`, sent to the input callback of the top-level
@@ -19,8 +19,7 @@
 //!   application cleanly through its lifetime.
 //! * **Every key to the application**: after the framework has had it, each
 //!   key event is raised as a [`KeyInput`] by the lifetime
-//!   (`UwpLifetime::key_input`), so that an application can show the
-//!   controller's buttons (the sample's diagram) without polling.
+//!   (`UwpLifetime::key_input`), including keys the framework does not use.
 //!
 //! | Gamepad | Virtual key | Framework key |
 //! | --- | --- | --- |

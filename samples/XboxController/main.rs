@@ -22,16 +22,17 @@ mod app {
     use ferroui_base::styling::ThemeVariant;
     use ferroui_base::threading::{Dispatcher, DispatcherPriority, DispatcherTimer};
     use ferroui_base::{ferro_class, ferro_impl_classes, instantiate, FerroObjectImpl, Ref};
+    use ferroui_controls::application_lifetimes::IApplicationLifetime;
     use ferroui_controls::{
         AppBuilder, Application, ApplicationImpl, ApplicationImplExt, NewApplication,
     };
     use ferroui_fonts_inter::AppBuilderExtension;
     use ferroui_harfbuzz::HarfBuzzApplicationExtensions;
     use ferroui_skia::{SkiaApplicationExtensions, SkiaOptions};
-    use ferroui_uwp::{KeyInput, UwpLifetime};
+    use ferroui_uwp::{GamepadButtons, GamepadMotors, KeyInput, UwpLifetime};
     use ferroui_view::Owner;
     use std::cell::{Cell, RefCell};
-    use std::rc::Rc;
+    use std::rc::{Rc, Weak};
     use std::time::Duration;
     use xbox_controller::{xbox_controller_view, ControllerState};
 
@@ -45,8 +46,8 @@ mod app {
         pub(super) use compiled_markup::THEME_PARTS_FERROUI_THEMES_WINUI_WINUITHEME as THEME_PARTS;
     }
 
-    /// How often the memory of the application is read for the status line.
-    const MEMORY_INTERVAL: Duration = Duration::from_secs(1);
+    /// Use the same one-second status timer for memory usage and sampling rate.
+    const STATUS_INTERVAL: Duration = Duration::from_secs(1);
 
     /// The builder of the application, which the host completes on the thread of the view.
     pub(crate) fn create_app_builder() -> AppBuilder {
@@ -108,8 +109,7 @@ mod app {
 
                 let session = lifetime
                     .as_ref()
-                    .and_then(|l| l.as_any().downcast_ref::<UwpLifetime>())
-                    .map(|uwp| ControllerSession::start(state, uwp));
+                    .and_then(|lifetime| ControllerSession::start(state, lifetime));
                 if let Some(controlled) = lifetime
                     .as_ref()
                     .and_then(|l| l.as_controlled_application_lifetime())
@@ -128,43 +128,47 @@ mod app {
         }
     }
 
-    /// Drives the controller diagram and the last input from the key events of the window
-    /// (`UwpLifetime::key_input`), clears the pressed parts when the window loses the input,
-    /// gives the grid its first focus once the window has the input, and reads the memory once a
-    /// second while the window is visible.
+    /// Connects the diagram to analog input and vibration, keeps the key-driven history and
+    /// initial focus, and refreshes diagnostics once a second while the window is visible.
     struct ControllerSession {
         state: ControllerState,
+        lifetime: Weak<dyn IApplicationLifetime>,
         /// Set by [`stop`](Self::stop): nothing touches the state afterwards.
         stopped: Cell<bool>,
         /// Whether the grid has had its first focus.
         focused: Cell<bool>,
-        memory_timer: RefCell<Option<Subscription>>,
+        status_timer: RefCell<Option<Subscription>>,
         subscriptions: RefCell<Vec<Rc<dyn IDisposable>>>,
     }
 
     impl ControllerSession {
-        fn start(state: ControllerState, lifetime: &UwpLifetime) -> Rc<Self> {
+        fn start(
+            state: ControllerState,
+            lifetime: &Rc<dyn IApplicationLifetime>,
+        ) -> Option<Rc<Self>> {
+            let uwp = lifetime.as_any().downcast_ref::<UwpLifetime>()?;
             let session = Rc::new(Self {
                 state,
+                lifetime: Rc::downgrade(lifetime),
                 stopped: Cell::new(false),
                 focused: Cell::new(false),
-                memory_timer: RefCell::new(None),
+                status_timer: RefCell::new(None),
                 subscriptions: RefCell::new(Vec::new()),
             });
             let weak = Rc::downgrade(&session);
-            let active = lifetime.active_changed(Rc::new(move |active| {
+            let active = uwp.active_changed(Rc::new(move |active| {
                 if let Some(session) = weak.upgrade() {
                     session.set_visible(active);
                 }
             }));
             let weak = Rc::downgrade(&session);
-            let input_active = lifetime.input_active_changed(Rc::new(move |input_active| {
+            let input_active = uwp.input_active_changed(Rc::new(move |input_active| {
                 if let Some(session) = weak.upgrade() {
                     session.set_input_active(input_active);
                 }
             }));
             let weak = Rc::downgrade(&session);
-            let keys = lifetime.key_input(Rc::new(move |input: &KeyInput| {
+            let keys = uwp.key_input(Rc::new(move |input: &KeyInput| {
                 if let Some(session) = weak.upgrade() {
                     if !session.stopped.get() {
                         session
@@ -173,13 +177,34 @@ mod app {
                     }
                 }
             }));
+            let weak = Rc::downgrade(&session);
+            let gamepads = uwp.gamepad_reading(Rc::new(move |lifetime, readings| {
+                let Some(session) = weak.upgrade() else {
+                    return;
+                };
+                if session.stopped.get() {
+                    return;
+                }
+                session.state.on_gamepad(readings);
+                if let Some(pad) = readings.first().filter(|_| lifetime.is_input_active()) {
+                    let mut motors = GamepadMotors::default();
+                    if pad.buttons.contains(GamepadButtons::LEFT_SHOULDER) {
+                        motors.left_motor = pad.left_trigger;
+                        motors.right_motor = pad.right_trigger;
+                    }
+                    let _ = lifetime.set_vibration(pad.index, motors);
+                }
+            }));
             session
                 .subscriptions
                 .borrow_mut()
-                .extend([active, input_active, keys]);
-            session.set_visible(lifetime.is_active());
-            session.set_input_active(lifetime.is_input_active());
-            session
+                .extend([active, input_active, keys, gamepads]);
+            if let Err(error) = uwp.enable_gamepad_input() {
+                ferroui_uwp::log_info(&format!("Analog gamepad input unavailable: {error}"));
+            }
+            session.set_visible(uwp.is_active());
+            session.set_input_active(uwp.is_input_active());
+            Some(session)
         }
 
         /// The window is visible (and the application not suspended) or not: the memory is read
@@ -189,10 +214,11 @@ mod app {
                 return;
             }
             if visible {
-                self.start_memory_timer();
+                self.start_status_timer();
             } else {
-                self.memory_timer.borrow_mut().take();
+                self.status_timer.borrow_mut().take();
                 self.state.clear_pressed();
+                self.state.on_gamepad(&[]);
             }
         }
 
@@ -228,17 +254,30 @@ mod app {
             for subscription in self.subscriptions.borrow_mut().drain(..) {
                 subscription.dispose();
             }
-            self.memory_timer.borrow_mut().take();
+            self.status_timer.borrow_mut().take();
         }
 
-        fn read_memory(&self) {
+        fn refresh_status(&self) {
             let mib = ferroui_uwp::app_memory_usage().map(ferroui_uwp::mebibytes);
+            let rate = self
+                .lifetime
+                .upgrade()
+                .and_then(|lifetime| {
+                    lifetime
+                        .as_any()
+                        .downcast_ref::<UwpLifetime>()
+                        .map(UwpLifetime::gamepad_reading_rate)
+                })
+                .unwrap_or_default();
             self.state.memory_mib.set_if_changed(mib);
+            // An idle 12.5 Hz cadence lands near a rounding boundary.
+            // Show whole samples per second without flipping between 12 and 13.
+            self.state.reading_hz.set_if_changed(rate as u32);
         }
 
-        fn start_memory_timer(self: &Rc<Self>) {
-            self.read_memory();
-            if self.memory_timer.borrow().is_some() {
+        fn start_status_timer(self: &Rc<Self>) {
+            self.refresh_status();
+            if self.status_timer.borrow().is_some() {
                 return;
             }
             let weak = Rc::downgrade(self);
@@ -250,13 +289,13 @@ mod app {
                     if session.stopped.get() {
                         return false;
                     }
-                    session.read_memory();
+                    session.refresh_status();
                     true
                 },
-                MEMORY_INTERVAL,
+                STATUS_INTERVAL,
                 DispatcherPriority::BACKGROUND,
             );
-            *self.memory_timer.borrow_mut() = Some(sub);
+            *self.status_timer.borrow_mut() = Some(sub);
         }
     }
 }
