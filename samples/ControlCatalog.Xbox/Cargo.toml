@@ -12,7 +12,11 @@ publish = false
 name = "control-catalog-xbox"
 path = "main.rs"
 
+[features]
+debug-server = ["ferroui-uwp/debug-server", "dep:serde_json"]
+
 [target.'cfg(windows)'.dependencies]
+serde_json = { workspace = true, optional = true }
 control-catalog = { path = "../ControlCatalog" }
 ferroui-base.workspace = true
 ferroui-controls.workspace = true

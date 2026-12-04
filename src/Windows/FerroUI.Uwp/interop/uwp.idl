@@ -11,7 +11,8 @@
 // * Windows.UI.ViewManagement: the layout scaling and the bounds of the view;
 // * Windows.Graphics.Display: the scale of the display;
 // * Windows.System: the memory the application uses;
-// * Windows.Storage: the folders of the application data.
+// * Windows.Storage: the folders of the application data;
+// * Windows.Gaming.Input and Windows.UI.Input.Preview.Injection: the test server’s gamepad.
 //
 // The conventions are those of `winui.idl`: a property is a `[propget]` and a `[propput]`
 // method, an event the two methods `add_` and `remove_`; a runtime class is passed as its
@@ -807,4 +808,38 @@ interface IHdmiDisplayInformation : IInspectable
 interface IHdmiDisplayInformationStatics : IInspectable
 {
     HRESULT GetForCurrentView([out, retval] IHdmiDisplayInformation** information);
+}
+
+// Windows.Gaming.Input.GamepadReading and the injection factory that consumes it.
+// The returned IInspectable is passed to InjectGamepadInput as the default interface.
+struct GamepadReading
+{
+    UINT64 Timestamp;
+    UINT32 Buttons;
+    DOUBLE LeftTrigger;
+    DOUBLE RightTrigger;
+    DOUBLE LeftThumbstickX;
+    DOUBLE LeftThumbstickY;
+    DOUBLE RightThumbstickX;
+    DOUBLE RightThumbstickY;
+}
+
+[uuid(59596876-6c39-4ec4-8b2a-29ef7de18aca)]
+interface IInjectedInputGamepadInfoFactory : IInspectable
+{
+    HRESULT CreateInstanceFromGamepadReading(GamepadReading reading, [out, retval] IInspectable** instance);
+}
+
+[uuid(deae6943-7402-4141-a5c6-0c01aa57b16a)]
+interface IInputInjectorStatics : IInspectable
+{
+    HRESULT TryCreate([out, retval] IInspectable** injector);
+}
+
+[uuid(8e7a905d-1453-43a7-9bcb-06d6d7b305f7)]
+interface IInputInjector2 : IInspectable
+{
+    HRESULT InitializeGamepadInjection();
+    HRESULT InjectGamepadInput(IInspectable* input);
+    HRESULT UninitializeGamepadInjection();
 }

@@ -149,6 +149,9 @@ jobs:
           read -ra packages <<< "$XBOX_PACKAGES"
           args=()
           for package in "${packages[@]}"; do args+=(-p "$package"); done
+          if [[ "$PROFILE" == xbox-test && " $XBOX_PACKAGES " == *" control-catalog-xbox "* ]]; then
+            args+=(--features control-catalog-xbox/debug-server)
+          fi
           cargo build --locked --profile "$PROFILE" --target "$TARGET" "${args[@]}"
 
       - name: Clippy of the host and samples (warnings are errors)
@@ -156,6 +159,9 @@ jobs:
           read -ra packages <<< "$XBOX_PACKAGES"
           args=()
           for package in "${packages[@]}"; do args+=(-p "$package"); done
+          if [[ "$PROFILE" == xbox-test && " $XBOX_PACKAGES " == *" control-catalog-xbox "* ]]; then
+            args+=(--features control-catalog-xbox/debug-server)
+          fi
           cargo clippy --locked --profile "$PROFILE" --no-deps --target "$TARGET" -p ferroui-uwp "${args[@]}" -- -D warnings
 
       - name: Keep the Skia archive for the next runs
@@ -217,6 +223,21 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'the logos were not made' }
             [xml]$manifest = Get-Content "samples/$($package.Sample)/AppxManifest.xml" -Raw
             $manifest.Package.Identity.Version = $version
+
+            if ($env:PROFILE -eq 'xbox-test' -and $package.Slug -eq 'control-catalog-xbox') {
+              $restricted = 'http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities'
+              $rootElement = $manifest.DocumentElement
+              $rootElement.SetAttribute('xmlns:rescap', $restricted)
+              $rootElement.SetAttribute('IgnorableNamespaces', "$($rootElement.IgnorableNamespaces) rescap")
+              $capabilities = $manifest.CreateElement('Capabilities', $rootElement.NamespaceURI)
+              $network = $manifest.CreateElement('Capability', $rootElement.NamespaceURI)
+              $network.SetAttribute('Name', 'privateNetworkClientServer')
+              $injection = $manifest.CreateElement('rescap', 'Capability', $restricted)
+              $injection.SetAttribute('Name', 'inputInjectionBrokered')
+              [void]$capabilities.AppendChild($network)
+              [void]$capabilities.AppendChild($injection)
+              [void]$rootElement.AppendChild($capabilities)
+            }
 
             $manifest.Save((Join-Path $root 'AppxManifest.xml'))
             $identity = $manifest.Package.Identity.Name

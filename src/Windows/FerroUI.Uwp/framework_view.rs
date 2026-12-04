@@ -26,6 +26,8 @@
 //! no state: the state of the view is a thread-local value of the thread of
 //! the view, which a callback on another thread does not see.
 
+#[cfg(all(windows, feature = "debug-server"))]
+pub(crate) use imp::run_on_ui_thread;
 #[cfg(windows)]
 pub(crate) use imp::{cleanup_raw, is_ui_thread};
 #[cfg(windows)]
@@ -207,12 +209,16 @@ mod imp {
             Ok(result) => {
                 if let Err(error) = &result {
                     uwp_log::error(&format!("{what} failed: {error}"));
+                    #[cfg(feature = "debug-server")]
+                    crate::debug_server::stop();
                     with_host(|host| host.unsubscribe_events());
                 }
                 result
             }
             Err(_) => {
                 uwp_log::error(&format!("{what} panicked: the application ends"));
+                #[cfg(feature = "debug-server")]
+                crate::debug_server::stop();
                 with_host(|host| host.unsubscribe_events());
                 end_process(FAILURE_EXIT_CODE)
             }
@@ -403,6 +409,8 @@ mod imp {
             // uninitializes the view before entering Run.
             fatal_guard("IFrameworkView.Uninitialize", || {
                 uwp_log::info("IFrameworkView.Uninitialize");
+                #[cfg(feature = "debug-server")]
+                crate::debug_server::stop();
                 with_host(|host| host.unsubscribe_events());
                 Ok(())
             })
@@ -412,7 +420,7 @@ mod imp {
     /// Runs `work` on the UI thread: at once when this is the UI thread,
     /// posted to the dispatcher of the window when the system raised the
     /// event on another thread.
-    fn run_on_ui_thread(what: &'static str, work: impl FnOnce() + Send + 'static) {
+    pub(crate) fn run_on_ui_thread(what: &'static str, work: impl FnOnce() + Send + 'static) {
         if is_ui_thread() {
             work();
             return;
@@ -754,6 +762,9 @@ mod imp {
                 "the loop of the dispatcher has ended (exit code {code})"
             ));
 
+            #[cfg(feature = "debug-server")]
+            crate::debug_server::stop();
+
             // Unsubscribe before stopping the top-level and releasing its
             // render target and swap chain while the window still exists.
             let teardown = catch_unwind(AssertUnwindSafe(|| {
@@ -780,6 +791,8 @@ mod imp {
         fn suspend(&self) {
             uwp_log::info("CoreApplication.Suspending");
             self.suspended.set(true);
+            #[cfg(feature = "debug-server")]
+            crate::debug_server::set_suspended(true);
             self.update_rendering();
             self.raw_interrupted.set(true);
             cleanup_raw(true);
@@ -789,6 +802,8 @@ mod imp {
         fn resume(&self) {
             uwp_log::info("CoreApplication.Resuming");
             self.suspended.set(false);
+            #[cfg(feature = "debug-server")]
+            crate::debug_server::set_suspended(false);
             self.update_rendering();
         }
 
@@ -847,6 +862,16 @@ mod imp {
             if self.suspended.get() || !self.visible.get() {
                 return;
             }
+            #[cfg(feature = "debug-server")]
+            if let Some((args, key)) =
+                args.and_then(|args| Some((args, args.virtual_key().ok()?.0)))
+            {
+                let repeat = down
+                    && args
+                        .key_status()
+                        .is_ok_and(|status| status.was_key_down != 0);
+                crate::debug_server::record_key(key, down, repeat);
+            }
             if RUN_RAW.get().is_some() {
                 let Some(args) = args.filter(|_| down) else {
                     return;
@@ -883,6 +908,8 @@ mod imp {
         }
 
         fn shut_down(&self, code: i32) {
+            #[cfg(feature = "debug-server")]
+            crate::debug_server::stop();
             self.raw_exit.set(true);
             if let Some(lifetime) = self.lifetime() {
                 lifetime.shutdown(code);

@@ -158,7 +158,7 @@ On the console, by hand: `XBOX_HOST=<address> scripts/uwp/console/deploy-xbox.sh
 A developer fast path for trying a small change on the console in minutes; the workflow stays the final check (it alone runs clippy, the import audit and the certification kit).
 
 ```sh
-scripts/uwp/linux/build-xbox.sh --app controller|catalog|probe [--profile <cargo profile, default xbox-test as in CI>]
+scripts/uwp/linux/build-xbox.sh --app controller|catalog|probe [--profile <cargo profile, default xbox-test as in CI>] [--no-debug-server]
 XBOX_HOST=<address> scripts/uwp/console/deploy-xbox.sh --app <same app> <folder the script printed>
 ```
 
@@ -352,3 +352,57 @@ Findings:
    binding Text to SelectedItem.Name at SelectedItem: Value is null.` The
    sample binds to the selected item's name while nothing is selected; a
    catalog sample issue, not specific to Xbox.
+
+### Debug server for gamepad testing
+
+The ControlCatalog test package listens on TCP port 8791 while the app is
+running. It uses WinRT `InputInjector` to feed a virtual gamepad into the same
+`CoreWindow` input path that handles a physical controller. Commands are
+processed one at a time. The worker times the holds and the UI thread performs
+WinRT calls and reads the live UI. Input is initialized once at startup and
+released after each request and during suspend or shutdown. An interrupted
+sequence is canceled on suspension.
+
+The `debug-server` feature is off by default. The Linux build script enables it
+for `--app catalog` with the `xbox-test` profile. Pass `--no-debug-server` to build
+the same test profile without it. The Xbox CI workflow enables it for the
+catalog's `xbox-test` package. These two test packaging paths add the `rescap`
+namespace and the `privateNetworkClientServer` and
+`rescap:inputInjectionBrokered` capabilities to the staged manifest. The source
+manifest and release, dist, and Store packages omit the server capabilities.
+The port serves unauthenticated HTTP on the console's private network, so use a
+trusted test network.
+
+Replace `<console-address>` with the address shown in Dev Home. These examples
+use HTTP/1.1. Mutating requests return `ok` after releasing input.
+
+```sh
+base='http://<console-address>:8791'
+curl --fail-with-body "$base/health"
+curl --fail-with-body "$base/state" | jq
+curl --fail-with-body "$base/pages" | jq
+curl --fail-with-body "$base/press?b=down"
+curl --fail-with-body "$base/press?b=lb,rb&ms=120"
+curl --fail-with-body "$base/hold?b=down&ms=1500"
+curl --fail-with-body "$base/seq?s=down;down;a;wait:500;b"
+curl --fail-with-body "$base/stick?lx=-0.75&ly=0.5&rx=0&ry=0&lt=0&rt=1&ms=250"
+curl --fail-with-body "$base/release"
+```
+
+| Endpoint | Result |
+|---|---|
+| `/health` | App version, `status: "ok"`, and whether WinRT injection initialized. |
+| `/state` | Catalog page name and title, focused element type, control name, attached automation name and available text, root-relative bounds in DIPs, `:focus-visible`, and up to eight visual ancestors starting with the nearest. Reports open popup, overlay, dialog, and modal page state, the last CoreWindow key with Unix milliseconds and repeat count, app memory in bytes, and app uptime in milliseconds. |
+| `/pages` | Names of pages available on the Xbox catalog, including section overviews, Home, and Settings. |
+| `/press`, `/hold` | Buttons are `a,b,x,y,up,down,left,right,menu,view,lb,rb,ls,rs`. Comma-separated buttons go down together. The tap defaults to 80 ms and a hold requires `ms`. |
+| `/seq` | Semicolon-separated taps and `wait:<ms>` steps. Each tap includes a neutral interval so repeated taps of the same button are distinct. |
+| `/stick` | Axes are `lx,ly,rx,ry` from −1 to 1 and triggers are `lt,rt` from 0 to 1. Omitted axes and triggers are zero. The reading is held for the required `ms`. |
+| `/release` | Sends a neutral reading. It runs in request order, after any command in progress. |
+
+Use durations from 1 to 30,000 ms. The total sequence duration, including
+neutral intervals, has the same upper bound. Invalid parameters return HTTP 400
+with usage. Unavailable input or UI dispatch returns HTTP 503.
+
+The Xbox/Guide button cannot be injected. Injecting View exercises the host's
+normal exit shortcut and can close the connection. To reach a page, drive the
+catalog with gamepad commands. There is no `/goto` endpoint.

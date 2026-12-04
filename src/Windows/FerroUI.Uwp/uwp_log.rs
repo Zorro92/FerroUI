@@ -157,6 +157,11 @@ mod imp {
         }
     }
 
+    #[cfg(feature = "debug-server")]
+    pub(crate) fn uptime_ms() -> u64 {
+        log().started.elapsed().as_millis() as u64
+    }
+
     pub(crate) fn info(text: &str) {
         write_line("info", text);
     }
@@ -229,6 +234,8 @@ mod imp {
         Logger::set_sink(Some(Arc::new(UwpLogSink)));
         let default_hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
+            #[cfg(feature = "debug-server")]
+            crate::debug_server::release_on_panic();
             crate::framework_view::cleanup_raw(false);
             let message = info
                 .payload()

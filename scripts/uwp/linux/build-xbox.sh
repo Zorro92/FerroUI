@@ -3,7 +3,7 @@
 # workflow xbox-uwp.yml (docs/porting/uwp-xbox.md, section "Local Linux build"). CI stays the final
 # check; this script skips its clippy, import audit and certification kit.
 #
-#   scripts/uwp/linux/build-xbox.sh --app controller|catalog|probe [--profile <cargo profile>]
+#   scripts/uwp/linux/build-xbox.sh --app controller|catalog|probe [--profile <cargo profile>] [--no-debug-server]
 #
 # The profile defaults to xbox-test, as in CI. The output folder (printed at the end) holds the signed .msix and the <identity>.cer of its test
 # certificate, the layout scripts/uwp/console/deploy-xbox.sh --app <app> <dir> takes.
@@ -31,20 +31,28 @@ fail() { printf 'build-xbox: %s\n' "$*" >&2; exit 1; }
 
 APP=""
 PROFILE=xbox-test
+DEBUG_SERVER=true
 while (( $# )); do
   case "$1" in
     --app) APP="${2:-}"; shift 2 || fail "--app needs a value" ;;
+    --no-debug-server) DEBUG_SERVER=false; shift ;;
     --profile) PROFILE="${2:-}"; shift 2 || fail "--profile needs a value" ;;
-    *) fail "Usage: $0 --app controller|catalog|probe [--profile <cargo profile>]" ;;
+    *) fail "Usage: $0 --app controller|catalog|probe [--profile <cargo profile>] [--no-debug-server]" ;;
   esac
 done
 case "$APP" in
   controller) SLUG=xbox-controller; SAMPLE=XboxController; LOGOS=controller ;;
   catalog) SLUG=control-catalog-xbox; SAMPLE=ControlCatalog.Xbox; LOGOS=catalog ;;
   probe) SLUG=xbox-angle-probe; SAMPLE=XboxAngleProbe; LOGOS=controller ;;
-  *) fail "Usage: $0 --app controller|catalog|probe [--profile <cargo profile>]" ;;
+  *) fail "Usage: $0 --app controller|catalog|probe [--profile <cargo profile>] [--no-debug-server]" ;;
 esac
 [[ -n "$PROFILE" ]] || fail "--profile needs a value"
+CARGO_FEATURES=()
+if [[ "$APP" == catalog && "$PROFILE" == xbox-test && "$DEBUG_SERVER" == true ]]; then
+  CARGO_FEATURES=(--features debug-server)
+else
+  DEBUG_SERVER=false
+fi
 # CI builds xbox-test (release optimisation and panic = abort, no LTO) with line tables for the PDB.
 PROFILE_ENV="$(tr a-z- A-Z_ <<<"$PROFILE")"
 
@@ -138,7 +146,7 @@ podman run --rm --name "$CONTAINER" --security-opt label=disable \
   -e CARGO_TERM_COLOR="${CARGO_TERM_COLOR:-auto}" \
   -e SKIA_BINARIES_URL="$SKIA_BINARIES_URL" \
   "$IMAGE" \
-  cargo xwin build --locked --profile "$PROFILE" --target "$TARGET" -p "$SLUG"
+  cargo xwin build --locked --profile "$PROFILE" --target "$TARGET" -p "$SLUG" "${CARGO_FEATURES[@]}"
 
 PROFILE_DIR="$PROFILE"
 [[ "$PROFILE" == dev ]] && PROFILE_DIR=debug
@@ -166,14 +174,14 @@ rm -rf -- "$LAYOUT" "$OUT"
 mkdir -p "$LAYOUT" "$OUT"
 cp "$EXE" "$LAYOUT/"
 python3 -I "$ROOT/scripts/uwp/make-logos.py" "$LAYOUT/Assets" "$LOGOS"
-read -r IDENTITY PUBLISHER < <(python3 -I - "$ROOT/samples/$SAMPLE/AppxManifest.xml" "$LAYOUT/AppxManifest.xml" "$VERSION" <<'PY'
+read -r IDENTITY PUBLISHER < <(python3 -I - "$ROOT/samples/$SAMPLE/AppxManifest.xml" "$LAYOUT/AppxManifest.xml" "$VERSION" "$DEBUG_SERVER" <<'PY'
 import re
 import sys
 import xml.etree.ElementTree as ET
 
-source, target, version = sys.argv[1:]
+source, target, version, debug_server = sys.argv[1:]
 text = open(source, encoding="utf-8").read()
-# Only the Version and Name of <Identity> and the display names change; the rest is kept byte for byte.
+# Keep the source markup outside the identity, display names and optional test capabilities.
 text, count = re.subn(r'(<Identity\b[^>]*?\bVersion=")[^"]*(")', lambda m: m.group(1) + version + m.group(2), text, count=1)
 if count != 1:
     sys.exit("no <Identity Version=...> in " + source)
@@ -182,6 +190,14 @@ if count != 1:
     sys.exit("no <Identity Name=...> in " + source)
 text = re.sub(r'(<DisplayName>)([^<]*)(</DisplayName>)', lambda m: m.group(1) + m.group(2) + " (local)" + m.group(3), text, count=1)
 text = re.sub(r'(<uap:VisualElements\b[^>]*?\bDisplayName=")([^"]*)(")', lambda m: m.group(1) + m.group(2) + " (local)" + m.group(3), text, count=1)
+if debug_server == "true":
+    text = text.replace('IgnorableNamespaces="uap"', '''xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap rescap"''', 1)
+    text = text.replace("</Package>", """  <Capabilities>
+    <Capability Name="privateNetworkClientServer" />
+    <rescap:Capability Name="inputInjectionBrokered" />
+  </Capabilities>
+</Package>""", 1)
 open(target, "w", encoding="utf-8", newline="").write(text)
 ns = "{http://schemas.microsoft.com/appx/manifest/foundation/windows10}"
 identity = ET.fromstring(text.encode("utf-8")).find(ns + "Identity")

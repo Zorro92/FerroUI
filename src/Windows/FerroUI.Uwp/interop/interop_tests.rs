@@ -192,6 +192,13 @@ fn the_structures_have_the_layout_of_the_abi() {
     assert_eq!(8, size_of::<Size>());
     assert_eq!(8, size_of::<EventRegistrationToken>());
     assert_eq!(8, size_of::<DateTime>());
+    #[cfg(target_pointer_width = "64")]
+    {
+        assert_eq!(64, size_of::<GamepadReading>());
+        assert_eq!(8, std::mem::offset_of!(GamepadReading, buttons));
+        assert_eq!(16, std::mem::offset_of!(GamepadReading, left_trigger));
+        assert_eq!(56, std::mem::offset_of!(GamepadReading, right_thumbstick_y));
+    }
     // The status of a key: two UINT32 and four booleans.
     assert_eq!(4, align_of::<CorePhysicalKeyStatus>());
     assert_eq!(4, size_of::<CoreWindowActivationState>());
@@ -202,6 +209,26 @@ fn the_slots_of_the_methods_the_host_calls() {
     use std::mem::{offset_of, size_of};
     let slot = size_of::<usize>();
     // IUnknown (3) and IInspectable (3) come first.
+    assert_eq!(6 * slot, offset_of!(IInputInjectorStaticsVtbl, TryCreate));
+    assert_eq!(
+        6 * slot,
+        offset_of!(
+            IInjectedInputGamepadInfoFactoryVtbl,
+            CreateInstanceFromGamepadReading
+        )
+    );
+    assert_eq!(
+        6 * slot,
+        offset_of!(IInputInjector2Vtbl, InitializeGamepadInjection)
+    );
+    assert_eq!(
+        7 * slot,
+        offset_of!(IInputInjector2Vtbl, InjectGamepadInput)
+    );
+    assert_eq!(
+        8 * slot,
+        offset_of!(IInputInjector2Vtbl, UninitializeGamepadInjection)
+    );
     assert_eq!(6 * slot, offset_of!(ICoreApplicationVtbl, Id));
     assert_eq!(7 * slot, offset_of!(ICoreApplicationVtbl, add_Suspending));
     assert_eq!(

@@ -12,3 +12,6 @@ fn main() {
 
 #[cfg(windows)]
 mod host;
+
+#[cfg(all(windows, feature = "debug-server"))]
+mod debug_state;

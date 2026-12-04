@@ -27,6 +27,7 @@ path = "lib.rs"
 # Windows target on any host.
 default = ["angle"]
 angle = ["ferroui-win32/angle"]
+debug-server = ["dep:serde_json"]
 
 [dependencies]
 ferroui-base.workspace = true
@@ -41,6 +42,7 @@ ferroui-microcom.workspace = true
 # The functions of the system the host calls: declarations only, linked through `windows-link`,
 # so the crate is checked for a Windows target on any host.
 [target.'cfg(windows)'.dependencies]
+serde_json = { workspace = true, optional = true }
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_System_Com",

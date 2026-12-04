@@ -77,6 +77,9 @@ fn attach_to_catalog() {
         return;
     };
 
+    #[cfg(feature = "debug-server")]
+    crate::debug_state::start(&view);
+
     view.set_margin(Thickness::uniform(48.0));
     let frame = view.content_frame();
     // The journal needs only page names. Its FramePages can be reconstructed on demand.
@@ -149,7 +152,7 @@ fn attach_to_catalog() {
     }
 }
 
-fn view_model(view: &MainView) -> Option<Rc<MainWindowViewModel>> {
+pub(crate) fn view_model(view: &MainView) -> Option<Rc<MainWindowViewModel>> {
     from_markup_value(&view.data_context())
 }
 

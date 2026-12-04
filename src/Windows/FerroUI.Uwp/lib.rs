@@ -33,6 +33,8 @@ mod interop;
 
 mod app_data;
 mod core_window_surface;
+#[cfg(all(windows, feature = "debug-server"))]
+pub mod debug_server;
 mod framework_view;
 mod process_end;
 mod uwp_dispatcher_impl;

@@ -623,6 +623,7 @@ dependencies = [
  "ferroui-harfbuzz",
  "ferroui-skia",
  "ferroui-uwp",
+ "serde_json",
 ]
 
 [[package]]
@@ -3378,6 +3379,7 @@ dependencies = [
  "ferroui-microcom",
  "ferroui-win32",
  "microcom-codegen",
+ "serde_json",
  "windows-sys 0.61.2",
 ]
 
