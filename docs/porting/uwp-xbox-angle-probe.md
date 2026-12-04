@@ -41,4 +41,71 @@ jq '.[] | select(.name == "external_texture") | [.parameters.format, .parameters
 
 ## Results
 
-Pending the first console run.
+First complete run: Xbox Series X|S, build 0.1.23 (workflow run 47306975733), SDR display at 1920x1080, 59.94 Hz. ANGLE 2.1.19767 (git hash 7b0bc3d196d4) on Direct3D 11 feature level 11_0, OpenGL ES 3.0, maximum texture size 16384. The app's memory limit is 1 GiB (normal app mode). Summary: 75 ok, 22 unsupported, 10 failed; every failure is the expected direct second-device EGLImage attempt.
+
+### Textures from another device (decoder path)
+
+| Route | BGRA8 | RGBA16F | RGB10A2 | NV12 | P010 |
+| --- | --- | --- | --- | --- | --- |
+| Same device, pbuffer | ok | ok | ok | unsupported | unsupported |
+| Same device, EGLImage | ok | ok | ok | ok | ok |
+| Legacy share handle opened on ANGLE's device, pbuffer | ok | ok | ok | unsupported | unsupported |
+| Legacy share handle opened on ANGLE's device, EGLImage | ok | ok | ok | ok | ok |
+| NT handle + keyed mutex opened on ANGLE's device, pbuffer | ok | ok | ok | unsupported | unsupported |
+| NT handle + keyed mutex opened on ANGLE's device, EGLImage | ok | ok | ok | ok | ok |
+| `EGL_D3D_TEXTURE_2D_SHARE_HANDLE_ANGLE` | unsupported (extension not exposed) | | | | |
+| Second device's texture given directly to `eglCreateImageKHR` | failed, `EGL_BAD_PARAMETER` (expected: the texture must belong to ANGLE's device) | | | | |
+
+Every `ok` route was verified by reading back pixels after the YUV or RGB conversion. Planar formats work only as EGLImages, one per plane (`EGL_ANGLE_image_d3d11_texture`).
+
+Median GPU time of import plus a full-screen draw into a 1080p target, per frame:
+
+| Source | Same device | Opened shared handle | NT handle + keyed mutex |
+| --- | --- | --- | --- |
+| 1080p BGRA8 / RGB10A2 | 0.27 ms | 0.27 ms | 0.72–0.82 ms |
+| 1080p NV12 / P010 | 0.25 ms | 0.25 ms | 0.79–0.80 ms |
+| 4K BGRA8 / RGB10A2 | 0.57–0.58 ms | 0.57–0.58 ms | 1.11–1.20 ms |
+| 4K NV12 | 0.30 ms | 0.29 ms | 0.86 ms |
+| 4K P010 | 0.41 ms | 0.42 ms | 0.99 ms |
+| 4K RGBA16F | 1.01–1.17 ms | 1.00–1.17 ms | 1.60–1.63 ms |
+
+The decode-to-display path with a GPU-side producer write (`CopyResource` on the second device, then synchronisation, import, draw and `glFinish`) takes a median of 1.0–2.1 ms of CPU wall time per 1080p frame and 1.9–3.6 ms per 4K NV12/P010 frame. The variant with a full-frame CPU `UpdateSubresource` (not what a hardware decoder does) takes 3.6–10 ms at 1080p and 9–33 ms at 4K and is dominated by that CPU write.
+
+### HDR and 10-bit presentation
+
+| Swap chain | Colour spaces accepted by `SetColorSpace1` | EGL config | Readback |
+| --- | --- | --- | --- |
+| BGRA8 1080p | G22/P709, G2084/P2020 | 8-bit | matches |
+| RGB10A2 1080p | G22/P709, G2084/P2020 (PQ) | 10-bit (101) with a context from the same config | matches |
+| RGBA16F 1080p | G10/P709 (scRGB linear) | float (76) with a context from the same config | matches, values 1.25 and 1.875 preserved |
+| BGRA8 3840x2160 | G22/P709, G2084/P2020 | 8-bit | matches |
+
+The 10-bit and float configs fail `eglMakeCurrent` with `EGL_BAD_MATCH` on the base context and work with a context created from the surface's config. The display reports no HDR10 mode (SDR), so no HDMI mode switch was made and real HDR output is not verified. DXGI reports the output as 270 cd/m² peak.
+
+### Memory
+
+| Stage | App memory | DXGI local |
+| --- | --- | --- |
+| Process start | 5 MiB | 0 MiB |
+| After D3D11 device | 12 MiB | 2 MiB |
+| After EGL initialisation | 12 MiB | 2 MiB |
+| After context and first present (includes 2 swap-chain buffers) | 42 MiB | 20 MiB |
+| After linking 20 programs | 26 MiB | 3 MiB |
+| After the swap-chain tests | 25 MiB | 4 MiB |
+| After the external-texture tests | 185 MiB | 37 MiB |
+| After the upload tests | 297 MiB | 167 MiB |
+| After EGL teardown, ClearState, Flush and Trim | 96 MiB | 82 MiB |
+
+ANGLE's own cost is small (under 10 MiB to initialise). The growth during the texture and upload groups is the test resources themselves (up to 4K RGBA16F, two devices); not all of it returns after cleanup and Trim, which is worth a follow-up if a long-running app shows the same pattern.
+
+### Texture upload (RGBA8, median of 20)
+
+| Size | `glTexImage2D` from client memory | `glTexSubImage2D` from client memory | From a preloaded pixel unpack buffer |
+| --- | --- | --- | --- |
+| 1920x1080 | 2684 MB/s | 2550 MB/s | 3695–3715 MB/s |
+| 3840x2160 | 2799 MB/s | 2806 MB/s | 3968–3985 MB/s |
+
+### Other findings
+
+- `EGL_ANDROID_blob_cache` is exposed, so a persistent program cache (Phase B) is possible.
+- `EGL_ANGLE_stream_producer_d3d_texture`, `EGL_KHR_stream` and `GL_OES_EGL_image_external` are exposed; `EGL_EXT_gl_colorspace_bt2020_pq` is not (the colour space is set on the DXGI swap chain instead).
