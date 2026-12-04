@@ -277,7 +277,7 @@ pub(crate) enum KeyOutcome {
 }
 
 #[cfg(windows)]
-pub(crate) use imp::dispatch_key;
+pub(crate) use imp::{dispatch_key, mark_handled};
 
 #[cfg(windows)]
 mod imp {
@@ -297,7 +297,7 @@ mod imp {
     /// `CoreVirtualKeyStates.Down`.
     const KEY_STATE_DOWN: i32 = 1;
 
-    fn mark_handled(args: &IKeyEventArgs) {
+    pub(crate) fn mark_handled(args: &IKeyEventArgs) {
         if let Ok(event_args) = ComPtr::from_ref(args).cast::<ICoreWindowEventArgs>() {
             let _ = event_args.set_handled(to_abi(true));
         }

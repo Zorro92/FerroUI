@@ -40,11 +40,27 @@ mod uwp_input;
 mod uwp_log;
 mod uwp_platform;
 
-pub use app_data::{mebibytes, suggested_gpu_cache_bytes};
 #[cfg(windows)]
 pub use app_data::{app_memory_usage, app_memory_usage_limit, log_app_memory};
+pub use app_data::{mebibytes, suggested_gpu_cache_bytes};
 #[cfg(windows)]
-pub use framework_view::run_app;
+pub use core_window_surface::trim_graphics_device;
+#[cfg(windows)]
+pub use framework_view::{run_app, run_raw_app, RawWindow};
+#[cfg(windows)]
+pub mod hdmi;
+
+/// The package's persistent LocalState directory.
+#[cfg(windows)]
+pub fn local_state() -> Option<std::path::PathBuf> {
+    app_data::local_folder()
+}
+
+/// Writes an application message to the host's diagnostics log.
+#[cfg(windows)]
+pub fn log_info(message: &str) {
+    uwp_log::info(message);
+}
 #[cfg(windows)]
 pub use process_end::end_process;
 pub use uwp_input::{
