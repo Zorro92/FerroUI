@@ -55,9 +55,8 @@ jobs:
       # The dash form: the shell of the steps (MSYS bash) turns a value that starts with a slash
       # into a path before the compilers see it.
       _CL_: -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
-      PROFILE: fast-release
-      # fast-release inherits release optimization and disables LTO. Keep PDBs.
-      CARGO_PROFILE_FAST_RELEASE_DEBUG: line-tables-only
+      # release optimisation and panic = "abort" without LTO, with line tables for the PDBs (Cargo.toml).
+      PROFILE: xbox-test
     defaults:
       run:
         shell: bash
@@ -144,7 +143,7 @@ jobs:
           fi
           clang --version || true
 
-      - name: Build the samples (fast-release, static C runtime)
+      - name: Build the samples (xbox-test profile, static C runtime)
         timeout-minutes: 180
         run: |
           read -ra packages <<< "$XBOX_PACKAGES"
@@ -291,7 +290,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (Node 24)
         with:
           name: xbox-controller-pdb
-          path: target/x86_64-pc-windows-msvc/fast-release/xbox_controller.pdb
+          path: target/x86_64-pc-windows-msvc/xbox-test/xbox_controller.pdb
           if-no-files-found: warn
 
       - name: Upload the catalog symbols
@@ -299,7 +298,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (Node 24)
         with:
           name: control-catalog-xbox-pdb
-          path: target/x86_64-pc-windows-msvc/fast-release/control_catalog_xbox.pdb
+          path: target/x86_64-pc-windows-msvc/xbox-test/control_catalog_xbox.pdb
           if-no-files-found: warn
 
       - name: Upload the ANGLE probe package
@@ -315,5 +314,5 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (Node 24)
         with:
           name: xbox-angle-probe-pdb
-          path: target/x86_64-pc-windows-msvc/fast-release/xbox_angle_probe.pdb
+          path: target/x86_64-pc-windows-msvc/xbox-test/xbox_angle_probe.pdb
           if-no-files-found: warn

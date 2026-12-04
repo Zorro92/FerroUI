@@ -158,7 +158,7 @@ On the console, by hand: `XBOX_HOST=<address> scripts/uwp/console/deploy-xbox.sh
 A developer fast path for trying a small change on the console in minutes; the workflow stays the final check (it alone runs clippy, the import audit and the certification kit).
 
 ```sh
-scripts/uwp/linux/build-xbox.sh --app controller|catalog|probe [--profile <cargo profile, default fast-release as in CI>]
+scripts/uwp/linux/build-xbox.sh --app controller|catalog|probe [--profile <cargo profile, default xbox-test as in CI>]
 XBOX_HOST=<address> scripts/uwp/console/deploy-xbox.sh --app <same app> <folder the script printed>
 ```
 

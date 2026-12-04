@@ -12,7 +12,7 @@ XBOX_HOST=<console-address> FERROUI_RUN_ID=<run-id> scripts/uwp/console/deploy-x
 
 The probe starts automatically. The presentation cases show their patterns for about three seconds. The last static pattern indicates that the suite reached its summary. **View** exits. **B** or **Escape** skips the current case at the next dispatcher checkpoint. Capture the display when the log says `SHOWING`. Visual output on SDR does not establish HDR presentation or preservation of values above 1.0.
 
-The workflow uses the optimized `fast-release` profile with line tables and PDBs. A manual run can set `apps` to `probe`. Sample-only pushes select the affected apps, and shared changes select all three. Runs with a static Skia archive upload it for 30 days under `skia-binaries-x86_64-pc-windows-msvc-static`.
+The workflow uses the optimized `xbox-test` profile (release without LTO, panic = abort) with line tables and PDBs. A manual run can set `apps` to `probe`. Sample-only pushes select the affected apps, and shared changes select all three. Runs with a static Skia archive upload it for 30 days under `skia-binaries-x86_64-pc-windows-msvc-static`.
 
 ## Measurements
 

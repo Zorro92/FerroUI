@@ -5,7 +5,7 @@
 #
 #   scripts/uwp/linux/build-xbox.sh --app controller|catalog|probe [--profile <cargo profile>]
 #
-# The profile defaults to fast-release, as in CI. The output folder (printed at the end) holds the signed .msix and the <identity>.cer of its test
+# The profile defaults to xbox-test, as in CI. The output folder (printed at the end) holds the signed .msix and the <identity>.cer of its test
 # certificate, the layout scripts/uwp/console/deploy-xbox.sh --app <app> <dir> takes.
 #
 # Environment (all optional):
@@ -30,7 +30,7 @@ set -euo pipefail
 fail() { printf 'build-xbox: %s\n' "$*" >&2; exit 1; }
 
 APP=""
-PROFILE=fast-release
+PROFILE=xbox-test
 while (( $# )); do
   case "$1" in
     --app) APP="${2:-}"; shift 2 || fail "--app needs a value" ;;
@@ -45,7 +45,7 @@ case "$APP" in
   *) fail "Usage: $0 --app controller|catalog|probe [--profile <cargo profile>]" ;;
 esac
 [[ -n "$PROFILE" ]] || fail "--profile needs a value"
-# CI builds fast-release (release optimization, no LTO) with line tables for the PDB.
+# CI builds xbox-test (release optimisation and panic = abort, no LTO) with line tables for the PDB.
 PROFILE_ENV="$(tr a-z- A-Z_ <<<"$PROFILE")"
 
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"

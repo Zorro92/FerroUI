@@ -644,6 +644,15 @@ inherits = "release"
 lto = false
 panic = "unwind"
 
+# The Xbox console test packages (.github/workflows/xbox-uwp.yml, scripts/uwp/linux/build-xbox.sh):
+# `release` without link-time optimisation, which took most of the build of the large samples, and
+# with line tables for the PDBs. Unlike fast-release it keeps panic = "abort", as the shipped builds
+# do, so a console test sees the same behaviour on a panic.
+[profile.xbox-test]
+inherits = "release"
+lto = false
+debug = "line-tables-only"
+
 # The build that is shipped and measured (`cargo build --profile dist`, `scripts/perf-report.py
 # --profile dist`): whole-program optimisation in one code generation unit. The executables are
 # 10 to 14 % smaller than with thin LTO over four units and start no slower
