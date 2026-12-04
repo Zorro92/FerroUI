@@ -341,6 +341,8 @@ Findings:
    shows that XY focus can rank an outside control ahead of a clipped row.
    With the outside control unfocusable, Up reaches the row and scrolls it
    into view.
+   Filed upstream as #1660 and fixed there (PR #1694); the reproduction now
+   runs as a regression test.
 3. **Focus returns to the left pane after a command bar.** A
    [headless reproduction](../../samples/XboxController/tests/gamepad_popup_focus.rs)
    shows one route to this result. Left can move focus into the navigation
@@ -348,6 +350,8 @@ Findings:
    through the catalog fallback and leaves focus in the pane. Back from a
    focused overflow command restores logical focus to the overflow button,
    but the focus ring is hidden.
+   Filed upstream as #1661 and fixed there (PR #1695); the reproduction now
+   runs as a regression test.
 4. **A binding warning on the ComboBox page.** `[Binding] An error occurred
    binding Text to SelectedItem.Name at SelectedItem: Value is null.` The
    sample binds to the selected item's name while nothing is selected; a

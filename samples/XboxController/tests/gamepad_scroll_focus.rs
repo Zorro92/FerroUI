@@ -9,7 +9,6 @@ use ferroui_uwp::virtual_keys::{GAMEPAD_DPAD_DOWN, GAMEPAD_DPAD_UP};
 use gamepad_focus::{focus, focused_name, mount, press, settle};
 
 #[test]
-#[ignore = "reason: D-pad Up can rank the header ahead of a clipped row"]
 fn dpad_up_reaches_the_previous_row_before_the_header() {
     let header = Button::new();
     header.set_name(Some("Header".into()));

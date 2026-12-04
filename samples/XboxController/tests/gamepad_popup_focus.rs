@@ -14,7 +14,6 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 #[test]
-#[ignore = "reason: Left can move focus out of the open overlay, so Back leaves focus in the pane"]
 fn closing_command_bar_overflow_restores_the_opener() {
     let pane_item = NavigationViewItem::new();
     pane_item.set_name(Some("PaneItem".into()));
