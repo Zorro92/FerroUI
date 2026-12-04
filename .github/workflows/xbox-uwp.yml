@@ -14,6 +14,11 @@ on:
     # skips such commits with the same list (its DOCS_ONLY); keep the two equal.
     paths-ignore: ['**/*.md', 'docs/**', 'scripts/uwp/console/**']
   workflow_dispatch:
+    inputs:
+      apps:
+        description: 'Comma-separated apps to build (controller,catalog,probe)'
+        default: controller,catalog,probe
+        type: string
 
 concurrency:
   group: xbox-uwp-${{ github.ref }}
@@ -50,12 +55,59 @@ jobs:
       # The dash form: the shell of the steps (MSYS bash) turns a value that starts with a slash
       # into a path before the compilers see it.
       _CL_: -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
-      CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+      PROFILE: fast-release
+      # fast-release inherits release optimization and disables LTO. Keep PDBs.
+      CARGO_PROFILE_FAST_RELEASE_DEBUG: line-tables-only
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0 (Node 24)
+      - name: Select applications
+        id: apps
+        env:
+          REQUESTED_APPS: ${{ inputs.apps }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          apps=()
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            IFS=, read -ra apps <<< "${REQUESTED_APPS//[[:space:]]/}"
+          elif [[ "$BEFORE" =~ ^0+$ ]] || ! git fetch --no-tags --depth 1 origin "$BEFORE"; then
+            apps=(controller catalog probe)
+          else
+            git diff --name-only -z "$BEFORE" "$GITHUB_SHA" > "$RUNNER_TEMP/xbox-changed-paths"
+            while IFS= read -r -d '' path; do
+              case "$path" in
+                *.md|docs/*|scripts/uwp/console/*) ;;
+                samples/XboxController/*) apps+=(controller) ;;
+                samples/ControlCatalog*/*) apps+=(catalog) ;;
+                samples/XboxAngleProbe/*) apps+=(probe) ;;
+                *) apps+=(controller catalog probe); break ;;
+              esac
+            done < "$RUNNER_TEMP/xbox-changed-paths"
+          fi
+
+          declare -A selected=()
+          for app in "${apps[@]}"; do
+            case "$app" in
+              controller|catalog|probe) selected[$app]=true ;;
+              *) echo "::error::Unknown app '$app'"; exit 1 ;;
+            esac
+          done
+          if (( ${#selected[@]} == 0 )); then
+            echo "::error::Select at least one app"
+            exit 1
+          fi
+          echo "Building ${!selected[*]}"
+          for app in controller catalog probe; do
+            echo "$app=${selected[$app]:-false}" >> "$GITHUB_OUTPUT"
+          done
+          packages=()
+          if [[ ${selected[controller]:-} ]]; then packages+=(xbox-controller); fi
+          if [[ ${selected[catalog]:-} ]]; then packages+=(control-catalog-xbox); fi
+          if [[ ${selected[probe]:-} ]]; then packages+=(xbox-angle-probe); fi
+          echo "XBOX_PACKAGES=${packages[*]}" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
         with:
           targets: x86_64-pc-windows-msvc
@@ -92,12 +144,20 @@ jobs:
           fi
           clang --version || true
 
-      - name: Build the samples (release, static C runtime)
+      - name: Build the samples (fast-release, static C runtime)
         timeout-minutes: 180
-        run: cargo build --locked --release --target "$TARGET" -p xbox-controller -p control-catalog-xbox -p xbox-angle-probe
+        run: |
+          read -ra packages <<< "$XBOX_PACKAGES"
+          args=()
+          for package in "${packages[@]}"; do args+=(-p "$package"); done
+          cargo build --locked --profile "$PROFILE" --target "$TARGET" "${args[@]}"
 
       - name: Clippy of the host and samples (warnings are errors)
-        run: cargo clippy --locked --release --no-deps --target "$TARGET" -p ferroui-uwp -p xbox-controller -p control-catalog-xbox -p xbox-angle-probe -- -D warnings
+        run: |
+          read -ra packages <<< "$XBOX_PACKAGES"
+          args=()
+          for package in "${packages[@]}"; do args+=(-p "$package"); done
+          cargo clippy --locked --profile "$PROFILE" --no-deps --target "$TARGET" -p ferroui-uwp "${args[@]}" -- -D warnings
 
       - name: Keep the Skia archive for the next runs
         id: skia-archive
@@ -122,6 +182,16 @@ jobs:
           path: .skia-cache
           key: skia-static-${{ runner.os }}-${{ hashFiles('external/rust-skia-bindings/Cargo.toml', 'external/rust-skia-bindings/.cargo_vcs_info.json') }}-${{ github.run_id }}
 
+      - name: Upload the static Skia archive
+        if: ${{ !cancelled() && hashFiles('.skia-cache/skia-binaries-*.tar.gz') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (Node 24)
+        with:
+          name: skia-binaries-x86_64-pc-windows-msvc-static
+          path: .skia-cache/skia-binaries-*.tar.gz
+          include-hidden-files: true
+          retention-days: 30
+          if-no-files-found: error
+
       - name: Package and sign the MSIX files
         id: package
         shell: pwsh
@@ -137,11 +207,13 @@ jobs:
             @{ Slug = 'control-catalog-xbox'; Sample = 'ControlCatalog.Xbox'; Exe = 'control-catalog-xbox'; Logos = 'catalog' },
             @{ Slug = 'xbox-angle-probe'; Sample = 'XboxAngleProbe'; Exe = 'xbox-angle-probe'; Logos = 'controller' }
           )
+          $selected = $env:XBOX_PACKAGES -split ' '
           foreach ($package in $packages) {
+            if ($package.Slug -notin $selected) { continue }
             $root = Join-Path $env:RUNNER_TEMP $package.Slug
             $out = Join-Path out $package.Slug
             New-Item -ItemType Directory -Force $root, $out | Out-Null
-            Copy-Item "target/$env:TARGET/release/$($package.Exe).exe" $root
+            Copy-Item "target/$env:TARGET/$env:PROFILE/$($package.Exe).exe" $root
             python scripts/uwp/make-logos.py (Join-Path $root 'Assets') $package.Logos
             if ($LASTEXITCODE -ne 0) { throw 'the logos were not made' }
             [xml]$manifest = Get-Content "samples/$($package.Sample)/AppxManifest.xml" -Raw
@@ -199,7 +271,7 @@ jobs:
           exit 0
 
       - name: Upload the controller package
-        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.package.outcome == 'success' && steps.apps.outputs.controller == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (Node 24)
         with:
           name: xbox-controller-msix
@@ -207,7 +279,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload the catalog package
-        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.package.outcome == 'success' && steps.apps.outputs.catalog == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (Node 24)
         with:
           name: control-catalog-xbox-msix
@@ -215,25 +287,33 @@ jobs:
           if-no-files-found: error
 
       - name: Upload the controller symbols
-        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.package.outcome == 'success' && steps.apps.outputs.controller == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (Node 24)
         with:
           name: xbox-controller-pdb
-          path: target/x86_64-pc-windows-msvc/release/xbox_controller.pdb
+          path: target/x86_64-pc-windows-msvc/fast-release/xbox_controller.pdb
           if-no-files-found: warn
 
       - name: Upload the catalog symbols
-        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.package.outcome == 'success' && steps.apps.outputs.catalog == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (Node 24)
         with:
           name: control-catalog-xbox-pdb
-          path: target/x86_64-pc-windows-msvc/release/control_catalog_xbox.pdb
+          path: target/x86_64-pc-windows-msvc/fast-release/control_catalog_xbox.pdb
           if-no-files-found: warn
 
       - name: Upload the ANGLE probe package
-        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.package.outcome == 'success' && steps.apps.outputs.probe == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (Node 24)
         with:
           name: xbox-angle-probe-msix
           path: out/xbox-angle-probe/
           if-no-files-found: error
+
+      - name: Upload the ANGLE probe symbols
+        if: ${{ !cancelled() && steps.package.outcome == 'success' && steps.apps.outputs.probe == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (Node 24)
+        with:
+          name: xbox-angle-probe-pdb
+          path: target/x86_64-pc-windows-msvc/fast-release/xbox_angle_probe.pdb
+          if-no-files-found: warn
