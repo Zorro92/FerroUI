@@ -1,7 +1,5 @@
 # Gamepad bug hunt: ControlCatalog on Xbox
 
-**Status: draft, run in progress.** Sections below are updated as the run goes on.
-
 - Date: 2026-12-04.
 - Build: `FerroUI.ControlCatalog.Local` 0.2.337.879 (`xbox-test` profile with the debug server,
   framework version 0.7.0-preview.1, rebased onto upstream with the fixes for #1660 and #1661),
@@ -32,17 +30,31 @@ types were then tried by hand.
 | Basic Input | 12 | Button, CheckBox, ColorPicker, ComboBox (open, move, select, B), NumberBox, NumericUpDown, RadioButton(s), RatingControl, Slider (holds), ToggleSwitch |
 | Text | 9 | search box, TextBox, AutoCompleteBox, AutoSuggestBox, FerroEdit, RichEditBox, RichTextBlock |
 | Collections & Data | 18 | ListBox, ListView, GridView, TableView, TreeDataGrid, RefreshContainer, PagerControl, charts, TreeView |
-| Date & Time | 3 | Calendar (D-pad, holds, B) |
-| Menus & Flyouts | 5 | Menu (open, move, B), CommandBar overflow (#1661 area) |
-| Navigation & Pages | 13 | sample galleries (A on a card, B), ContentDialog (open, move, A, B), NavigationView, Pivot, TabControl, TabStrip, SelectorBar |
-| Layout, Media & Graphics, Composition, Custom effects, 3D, Status & Feedback, Interaction, Window & Platform, Settings | 61 | entry and D-pad walk; InkToolbar by hand |
+| Date & Time | 3 | Calendar (D-pad, holds, B), DatePicker and TimePicker flyouts, CalendarDatePicker |
+| Menus & Flyouts | 5 | Menu (open, move, B), MenuFlyout and Flyout, CommandBar overflow (#1661 area) |
+| Navigation & Pages | 13 | sample galleries (A on a card, B), ContentDialog (open, move, A, B), NavigationView, Pivot, TabControl, TabStrip, TabView, SelectorBar, SplitView, TreeView, Expander |
+| Layout, Media & Graphics, Composition, Custom effects, 3D, Status & Feedback, Interaction, Window & Platform, Settings | 61 | entry and D-pad walk; InkToolbar, ScrollViewer, Carousel, FerroBoard, RepeatButton, Settings combo boxes by hand |
+
+Also covered: the left stick in four directions and inside its deadzone; holds of A, B and the
+D-pad; the unmapped buttons X, Y, LB, RB, Menu, LS, RS, both triggers and the right stick on
+several pages and with open popups; the combos A+B, LB+RB, Up+Down, Left+Right; View (closes
+the app, then relaunched); memory over repeated page visits; the app log after each phase. The
+app was relaunched three times through Device Portal (after the FerroEdit trap, after the
+InkToolbar trap during the survey, after the View test). No crash.
 
 ## Bugs
 
 Severity: **crash**; **blocker** (something cannot be reached or operated, or the user cannot
 get out without closing the app); **major** (wrong or confusing behaviour); **minor**
 (cosmetic). "General" means the cause is in shared FerroUI code or the catalog, not in the UWP
-host; nothing found so far looks specific to the Xbox host.
+host. Only B22 and B24 depend on the Xbox host.
+
+| Severity | Count | Bugs |
+|---|---|---|
+| crash | 0 | |
+| blocker | 8 | B01-B05, B16-B18 |
+| major | 10 | B06-B13, B19, B21 |
+| minor | 9 | B14, B15, B20, B22-B27 |
 
 ### B01 Modal ContentDialog does not keep gamepad focus; B then leaves it open over another page
 
@@ -213,7 +225,119 @@ host; nothing found so far looks specific to the Xbox host.
 - Severity: minor. Pages: Slider, NumericUpDown. General (validation message formatting).
 - Actual: the error text under a slider and a NumericUpDown reads
   `ferroui_base::data::binding_value::BindingError`.
-- ![B15](images/gamepad-hunt/b18-binding-error.png)
+- ![B15](images/gamepad-hunt/b15-binding-error.png)
+
+### B16 DatePicker and TimePicker: the flyout opens but cannot be used
+
+- Severity: blocker. Pages: DatePicker, TimePicker (Date & Time). General (picker flyout focus).
+- Steps: open DatePicker, move to the first picker button, `/press?b=a`, then `/press?b=up`,
+  `/press?b=down`, `/press?b=right`.
+- Expected: focus moves into the flyout's looping lists; Up/Down change the value; A accepts,
+  B cancels.
+- Actual: the flyout opens (`pop=true`) but focus stays on the picker button on the page. The
+  D-pad moves to the other pickers, and A on them opens further flyouts stacked on top of each
+  other. The value cannot be changed. B closes one flyout per press. The flyout's accept and
+  dismiss buttons are drawn at y about 1058, below the TV safe area.
+- ![B16](images/gamepad-hunt/b16-datepicker.png)
+
+### B17 CalendarDatePicker: no date can be picked
+
+- Severity: blocker. Page: CalendarDatePicker. General.
+- Steps: open CalendarDatePicker, Right/Down to the date text box, `/press?b=a`, `/press?b=right`.
+- Expected: A (or Right to the calendar button, then A) opens the calendar flyout.
+- Actual: A in the text box does nothing, and the calendar button next to it never receives
+  focus. The page title also reads `CalenderDatePicker` (typo).
+- ![B17](images/gamepad-hunt/b17-calendardatepicker.png)
+
+### B18 No text entry with the controller
+
+- Severity: blocker (for text input). Pages: TextBox, FerroBoard, search box, every text field.
+  Partly host-specific (no system on-screen keyboard is raised on Xbox); partly general.
+- Steps: open FerroBoard, Right into the text box, `/press?b=a`, then the D-pad toward the keys.
+- Expected: A in a text field brings up an on-screen keyboard (the system one or FerroBoard)
+  whose keys can be reached with the D-pad.
+- Actual: A inserts a line break into the text box (FerroBoard shows the received `\r\n`
+  message). FerroBoard keys are not focusable, so the D-pad skips them. A in the title-bar
+  search box does nothing. Text cannot be typed at all with the controller.
+- ![B18](images/gamepad-hunt/b18-ferroboard.png)
+
+### B19 Open drop-downs and menu flyouts do not keep focus
+
+- Severity: major. Pages: Settings, SplitView, Carousel (ComboBox), Flyouts (MenuFlyout), and
+  Menu (B09). General (popup focus containment, as in B09).
+- Steps (Settings): open Settings, focus the `Theme Variant` ComboBox (`1621,324`),
+  `/press?b=a` (opens; focus on `Dark`, the last item), `/press?b=down`, `/press?b=a`.
+- Expected: focus stays in the drop-down (stops or wraps at the last item).
+- Actual: Down moves focus to the next ComboBox on the page while the first drop-down stays
+  open (`ComboBox|1621,452 ... pop=true`); A then opens a second drop-down, so two are open at
+  once. Up past the first item does the same upward. Left from an open drop-down (SplitView,
+  Carousel) or from a MenuFlyout item (Flyouts page) moves to the pane with the popup still open;
+  B then collapses that pane section (`260x760` to `260x40`) and the popup is still open
+  (`pop=true`). A second B closes it. The first item focused when a drop-down opens has no
+  ring (`vis=false`).
+- ![B19](images/gamepad-hunt/b19-combobox-escape.png)
+  ![B19 MenuFlyout](images/gamepad-hunt/b19-menuflyout-left.png)
+
+### B20 Left from the page focuses the whole pane section and the next Left collapses it
+
+- Severity: minor. Any page under an expanded pane section. General (NavigationView).
+- Steps: on a page under an expanded section, `/press?b=right`, `/press?b=left`, `/press?b=left`.
+- Actual: the first Left focuses the expanded parent section (`NavigationViewItem` of the
+  section, with a ring around the whole section, 260 x several hundred DIPs) rather than
+  the selected page's item. The next Left collapses the section, so the selected item
+  disappears from view.
+- ![B20](images/gamepad-hunt/b20-left-to-section.png)
+
+### B21 Memory grows on every round of page visits (possible leak)
+
+- Severity: major (possible). All pages; strongest on GeoMap. General, or cache growth.
+- Steps: visit ten heavy pages (charts, GeoMap, 3D, effects) from the pane and come back to
+  Home; repeat seven times, reading `app_memory_usage_bytes` on Home after each round.
+- Actual: 146 MiB at start, then 219, 230, 239, 250, 259, 270, 278 MiB: about 9 to 10 MiB
+  per round with no plateau. Single-page loops: GeoMap 0.75 MiB per visit, Buttons 0.17,
+  CheckBox 0.08. The 1024 MiB limit would be reached after about 80 rounds. Not confirmed as a
+  leak: caches (glyphs, tiles, compiled shaders) could explain part of it.
+
+### B22 Platform Information says "Desktop (native)" on the Xbox
+
+- Severity: minor. Page: Platform Information. Xbox-host-specific.
+- Actual: the form factor reads `Desktop (native)`; on the console it should report a TV or
+  Xbox form factor.
+- ![B22](images/gamepad-hunt/b22-platform-info.png)
+
+### B23 Missing page titles
+
+- Severity: minor. Pages: ComboBox, Flex Panel, Composition overview. Catalog.
+- Actual: these pages have no title at the top, unlike all others (CalendarDatePicker's title is
+  misspelt, see B17).
+- ![B23](images/gamepad-hunt/b23-missing-title.png)
+
+### B24 RepeatButton held with A clicks only once
+
+- Severity: minor. Page: RepeatButton (Buttons). Xbox-host-specific (the host drops key
+  repeats of A, which is right for normal buttons).
+- Steps: focus the RepeatButton, `/hold?b=a&ms=3000`.
+- Expected: repeated clicks while A is held.
+- Actual: one click.
+
+### B25 Whole-page focus stops on ScrollViewer and Composition pages
+
+- Severity: minor. Pages: ScrollViewer, Composition. General.
+- Actual: focus lands on a page-sized element with a large ring. On ScrollViewer the demo
+  content cannot be scrolled with the D-pad or the left stick (holding Down for 3 s did not move
+  it).
+
+### B26 NumericUpDown shows the generic currency sign
+
+- Severity: minor. Page: NumericUpDown. General (number formatting on this locale).
+- Actual: the currency example reads `¤0.00`.
+
+### B27 TabView: Down from a tab does not enter its content
+
+- Severity: minor (unsure). Page: TabView. General.
+- Steps: open TabView, Right to `Document 1`, `/press?b=down` x2, `/press?b=a`.
+- Actual: focus stays on the tab and loses its ring (`vis=false`). Right reaches the tab's close
+  button. It is unclear whether the tab content has anything focusable.
 
 ## Upstream fixes (#1660, #1661)
 
@@ -221,14 +345,36 @@ host; nothing found so far looks specific to the Xbox host.
   overflow button opens it, Left stays in the overflow, B closes it and focus returns to the
   overflow button with its ring. The same containment is missing for Menu (B09) and
   ContentDialog (B01).
-- #1660 (Up from a scrolled page): see the results below.
+- #1660 (Up from a scrolled page): fixed on the console. On Buttons, after walking Down to the
+  bottom of the scrolled page, Up goes back through the rows one by one to the top and the page
+  scrolls with the focus.
 
 ## Works well
 
-- Pane navigation: Up/Down through items, Right expands a section, A opens a page.
-- Buttons page: D-pad through the buttons, ring visible (`ref-buttons`).
-- ComboBox: A opens, Down moves through items, A selects, B closes (`ref-combobox`).
-- CommandBar overflow (#1661), ContentDialog button row with A and B (apart from B01).
-- Unmapped buttons X, Y, LB, RB, Menu, LS, RS on an open ComboBox: no effect, no crash.
-- No crash, no panic and no new log error in the run so far; the only log warning is the
-  known ComboBox binding warning.
+- Pane navigation: Up/Down through items, Right expands a section, A opens a page; the pane
+  toggle and the title bar Back button work with A.
+- Buttons page: D-pad through the buttons, ring visible (`ref-buttons`); Up from the scrolled
+  page (#1660).
+- CommandBar overflow (#1661): opens, keeps focus, B returns to the overflow button with ring.
+- ComboBox page: A opens, Down moves through items, A selects, B closes (`ref-combobox`), as
+  long as focus does not run past the first or last item (B19).
+- ContentDialog button row with A and B (apart from B01, B14).
+- TreeView: Right expands, Down enters the children, Left goes to the parent, A toggles.
+- Pivot (Right switches the header), Expander (A toggles), CheckBox, ToggleSwitch and
+  RadioButton (A toggles).
+- Hold A clicks once (`Click raised 1 time.`); hold B goes back once.
+- The left stick navigates like the D-pad in all four directions; a small diagonal stays inside
+  the deadzone.
+- Unmapped buttons X, Y, LB, RB, Menu, LS, RS, both triggers and the right stick: no effect, no
+  crash, also with popups open.
+- Combos: A+B clicks and goes back; LB+RB, Up+Down and Left+Right do nothing harmful.
+- View closes the app cleanly (log: `GamepadView pressed: shutting down`, exit code 0).
+- No crash and no panic in any of the logs of the run; no warning in the last session's log.
+
+## Not tested
+
+- The Guide button (cannot be injected), rumble, the analogue feel of sticks and triggers.
+- Pages that need a pointer, pen or touch to do anything (InkCanvas drawing, gestures, drag
+  and drop) were only walked with the D-pad.
+- Window state changes and other settings that would alter the console session were not
+  applied.
