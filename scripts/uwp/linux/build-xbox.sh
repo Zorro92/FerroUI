@@ -115,7 +115,12 @@ SKIA_BINARIES_URL="file://$SKIA_DIR/skia-binaries-{key}.tar.gz"
 # library paths of the xwin CRT/SDK. The host's sccache wrapper and mold link flag are not in the
 # image, so both are turned off for the run. Every path is mounted at its host path.
 step "Building $SLUG ($PROFILE, $TARGET)"
-podman run --rm --security-opt label=disable \
+# A killed or interrupted script must not leave the build running: stopping the podman client does not
+# stop the container, so it gets a name and is stopped on exit.
+CONTAINER="ferroui-xbox-build-$$"
+trap 'podman stop -i -t 5 "$CONTAINER" >/dev/null 2>&1 || true' EXIT
+trap 'exit 130' INT TERM HUP
+podman run --rm --name "$CONTAINER" --security-opt label=disable \
   -v "$ROOT:$ROOT" -v "$BUILD:$BUILD" -v "$XWIN:$XWIN" \
   -v "$CARGO_DIR:$CARGO_DIR" -v "$RUSTUP_DIR:$RUSTUP_DIR" \
   -w "$ROOT" \
