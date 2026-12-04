@@ -27,9 +27,9 @@
 //! the view, which a callback on another thread does not see.
 
 #[cfg(windows)]
-pub(crate) use imp::is_ui_thread;
+pub(crate) use imp::{cleanup_raw, is_ui_thread};
 #[cfg(windows)]
-pub use imp::run_app;
+pub use imp::{run_app, run_raw_app, RawWindow};
 
 /// Completes a suspension deferral even if the work is dropped or unwinds.
 #[cfg(any(windows, test))]
@@ -69,7 +69,7 @@ mod imp {
         IApplicationLifetime, IControlledApplicationLifetime,
     };
     use ferroui_controls::{AppBuilder, Application};
-    use ferroui_microcom::{make_com_with, ComPtr, HResult, Interface, InterfaceEntry};
+    use ferroui_microcom::{make_com_with, ComPtr, HResult, IUnknown, Interface, InterfaceEntry};
     use ferroui_win32::open_gl::angle::SwapChainGlSurface;
     use ferroui_win32::SwapChainTopLevelImpl;
     use std::cell::{Cell, RefCell};
@@ -103,6 +103,67 @@ mod imp {
     /// thread can hand it to that thread.
     static CREATE_APP_BUILDER: OnceLock<fn() -> AppBuilder> = OnceLock::new();
 
+    static RUN_RAW: OnceLock<fn(RawWindow) -> Result<(), HResult>> = OnceLock::new();
+
+    type Cleanup = Rc<dyn Fn(bool)>;
+
+    thread_local! {
+        static RAW_CLEANUP: RefCell<Option<Cleanup>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn cleanup_raw(suspending: bool) {
+        let cleanup = RAW_CLEANUP.try_with(|slot| slot.try_borrow().ok()?.clone());
+        if let Ok(Some(cleanup)) = cleanup {
+            cleanup(suspending);
+        }
+    }
+
+    /// The CoreWindow and event pump for a renderer that owns its graphics stack.
+    pub struct RawWindow(Rc<Host>);
+
+    impl RawWindow {
+        /// Gets the window identity for CreateSwapChainForCoreWindow.
+        pub fn window(&self) -> Result<ComPtr<IUnknown>, HResult> {
+            self.0.window().ok_or(HResult::POINTER)?.cast()
+        }
+
+        /// Physical dimensions of the window at the current display scale.
+        pub fn pixel_size(&self) -> (i32, i32) {
+            self.0.metrics.pixel_size()
+        }
+
+        /// Installs cleanup for suspension, exit and the panic hook. The
+        /// argument is true during suspension, when the renderer must also Trim.
+        pub fn set_cleanup(&self, cleanup: impl Fn(bool) + 'static) {
+            RAW_CLEANUP.with(|slot| *slot.borrow_mut() = Some(Rc::new(cleanup)));
+        }
+
+        /// Dispatches events between small units of graphics work. Returns false
+        /// when Back, suspension or exit interrupted the current operation.
+        pub fn checkpoint(&self) -> Result<bool, HResult> {
+            let dispatcher = self.0.dispatcher.borrow().clone().ok_or(HResult::POINTER)?;
+            dispatcher.process_events(CoreProcessEventsOption::ProcessAllIfPresent)?;
+            let interrupted = self.0.raw_interrupted.replace(false);
+            while !self.exiting() && (self.0.suspended.get() || !self.0.visible.get()) {
+                dispatcher.process_events(CoreProcessEventsOption::ProcessOneAndAllPending)?;
+            }
+            let interrupted_while_hidden = self.0.raw_interrupted.replace(false);
+            Ok(!(interrupted || interrupted_while_hidden || self.exiting()))
+        }
+
+        /// Whether View, CoreWindow.Close or CoreApplication.Exiting requested exit.
+        pub fn exiting(&self) -> bool {
+            self.0.raw_exit.get()
+        }
+    }
+
+    /// Run a native CoreWindow renderer with the host's activation and lifecycle.
+    /// The renderer drives the dispatcher with [RawWindow::checkpoint].
+    pub fn run_raw_app(run: fn(RawWindow) -> Result<(), HResult>) -> ! {
+        let _ = RUN_RAW.set(run);
+        run_core()
+    }
+
     /// The dispatcher of the window, for a callback the system raises on
     /// another thread (it posts its work to the UI thread).
     static UI_DISPATCHER: OnceLock<AgileComPtr<ICoreDispatcher>> = OnceLock::new();
@@ -125,6 +186,8 @@ mod imp {
         application: RefCell<Option<Ref<Application>>>,
         visible: Cell<bool>,
         suspended: Cell<bool>,
+        raw_exit: Cell<bool>,
+        raw_interrupted: Cell<bool>,
         subscriptions: RefCell<Vec<Box<dyn FnOnce()>>>,
     }
 
@@ -165,6 +228,11 @@ mod imp {
     /// (`ISingleViewApplicationLifetime::set_main_view`) when the
     /// framework's initialisation completes.
     pub fn run_app(create_app_builder: fn() -> AppBuilder) -> ! {
+        let _ = CREATE_APP_BUILDER.set(create_app_builder);
+        run_core()
+    }
+
+    fn run_core() -> ! {
         uwp_log::install();
         uwp_log::info(&format!("ferroui-uwp {} starts", env!("CARGO_PKG_VERSION")));
         // SAFETY: takes a number.
@@ -181,7 +249,6 @@ mod imp {
             }
         }
         app_data::log_app_memory("startup");
-        let _ = CREATE_APP_BUILDER.set(create_app_builder);
 
         let result = (|| -> Result<(), HResult> {
             let application =
@@ -247,6 +314,8 @@ mod imp {
                     application: RefCell::new(None),
                     visible: Cell::new(true),
                     suspended: Cell::new(false),
+                    raw_exit: Cell::new(false),
+                    raw_interrupted: Cell::new(false),
                     subscriptions: RefCell::new(Vec::new()),
                 });
                 HOST.with(|slot| *slot.borrow_mut() = Some(host.clone()));
@@ -314,6 +383,9 @@ mod imp {
                     "IFrameworkView.Load ({})",
                     borrowed_string(entry_point).unwrap_or_default()
                 ));
+                if RUN_RAW.get().is_some() {
+                    return Ok(());
+                }
                 with_host(|host| host.load()).ok_or(HResult::POINTER)?
             })
         }
@@ -642,6 +714,20 @@ mod imp {
             // for a moment, and reading it here stopped the rendering and
             // started it again a few milliseconds later, at every start.
             self.activate_window("Run");
+            if let Some(run) = RUN_RAW.get() {
+                let result = run(RawWindow(self.clone()));
+                cleanup_raw(false);
+                RAW_CLEANUP.with(|slot| slot.borrow_mut().take());
+                self.unsubscribe_events();
+                core_window_surface::set_window(None);
+                return match result {
+                    Ok(()) => 0,
+                    Err(error) => {
+                        uwp_log::error(&format!("Raw renderer failed: {error}"));
+                        FAILURE_EXIT_CODE
+                    }
+                };
+            }
             let Some(lifetime) = self.lifetime() else {
                 uwp_log::error("Run without Load");
                 self.unsubscribe_events();
@@ -695,6 +781,8 @@ mod imp {
             uwp_log::info("CoreApplication.Suspending");
             self.suspended.set(true);
             self.update_rendering();
+            self.raw_interrupted.set(true);
+            cleanup_raw(true);
             core_window_surface::trim_device();
         }
 
@@ -759,6 +847,28 @@ mod imp {
             if self.suspended.get() || !self.visible.get() {
                 return;
             }
+            if RUN_RAW.get().is_some() {
+                let Some(args) = args.filter(|_| down) else {
+                    return;
+                };
+                if let Ok(key) = args.virtual_key() {
+                    match uwp_input::resolve_key_event(key.0, 0, false, false) {
+                        uwp_input::KeyAction::Shutdown => {
+                            uwp_input::mark_handled(args);
+                            self.shut_down(0);
+                        }
+                        uwp_input::KeyAction::Framework {
+                            key: ferroui_base::input::Key::Escape,
+                            ..
+                        } => {
+                            uwp_input::mark_handled(args);
+                            self.raw_interrupted.set(true);
+                        }
+                        _ => {}
+                    }
+                }
+                return;
+            }
             let Some(lifetime) = self.lifetime() else {
                 return;
             };
@@ -773,6 +883,7 @@ mod imp {
         }
 
         fn shut_down(&self, code: i32) {
+            self.raw_exit.set(true);
             if let Some(lifetime) = self.lifetime() {
                 lifetime.shutdown(code);
             }

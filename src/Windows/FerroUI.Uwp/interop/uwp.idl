@@ -739,3 +739,72 @@ interface TypedEventHandlerDisplayInformationObject : IUnknown
 {
     HRESULT Invoke(IDisplayInformation* sender, IInspectable* args);
 }
+
+// Windows.Graphics.Display.Core interfaces, with WinRT collection and async
+// signatures specialized to HdmiDisplayMode and Boolean.
+@rust-map UINT16 u16
+
+[uuid(0c06d5ad-1b90-4f51-9981-ef5a1c0ddf66)]
+interface IHdmiDisplayMode : IInspectable
+{
+    [propget] HRESULT ResolutionWidthInRawPixels([out, retval] UINT32* value);
+    [propget] HRESULT ResolutionHeightInRawPixels([out, retval] UINT32* value);
+    [propget] HRESULT RefreshRate([out, retval] DOUBLE* value);
+    [propget] HRESULT StereoEnabled([out, retval] boolean* value);
+    [propget] HRESULT BitsPerPixel([out, retval] UINT16* value);
+    HRESULT IsEqual(IHdmiDisplayMode* mode, [out, retval] boolean* value);
+    [propget] HRESULT ColorSpace([out, retval] INT32* value);
+    [propget] HRESULT PixelEncoding([out, retval] INT32* value);
+    [propget] HRESULT IsSdrLuminanceSupported([out, retval] boolean* value);
+    [propget] HRESULT IsSmpte2084Supported([out, retval] boolean* value);
+    [propget] HRESULT Is2086MetadataSupported([out, retval] boolean* value);
+}
+
+[uuid(7d0e7c64-df0e-539a-ab5f-3c260026c5ce)]
+interface IVectorViewHdmiDisplayMode : IInspectable
+{
+    HRESULT GetAt(UINT32 index, [out, retval] IHdmiDisplayMode** value);
+    [propget] HRESULT Size([out, retval] UINT32* value);
+}
+
+[uuid(00000036-0000-0000-c000-000000000046)]
+interface IAsyncInfo : IInspectable
+{
+    [propget] HRESULT Id([out, retval] UINT32* id);
+    [propget] HRESULT Status([out, retval] INT32* status);
+    [propget] HRESULT ErrorCode([out, retval] INT32* error);
+    HRESULT Cancel();
+    HRESULT Close();
+}
+
+[uuid(5a648006-843a-4da9-865b-9d26e5dfad7b)]
+interface IAsyncAction : IInspectable
+{
+    [propput] HRESULT Completed(void* handler);
+    [propget] HRESULT Completed([out, retval] IUnknown** handler);
+    HRESULT GetResults();
+}
+
+[uuid(cdb5efb3-5788-509d-9be1-71ccb8a3362a)]
+interface IAsyncOperationBoolean : IInspectable
+{
+    [propput] HRESULT Completed(void* handler);
+    [propget] HRESULT Completed([out, retval] IUnknown** handler);
+    HRESULT GetResults([out, retval] boolean* value);
+}
+
+[uuid(130b3c0a-f565-476e-abd5-ea05aee74c69)]
+interface IHdmiDisplayInformation : IInspectable
+{
+    HRESULT GetSupportedDisplayModes([out, retval] IVectorViewHdmiDisplayMode** modes);
+    HRESULT GetCurrentDisplayMode([out, retval] IHdmiDisplayMode** mode);
+    HRESULT SetDefaultDisplayModeAsync([out, retval] IAsyncAction** action);
+    HRESULT RequestSetCurrentDisplayModeAsync(IHdmiDisplayMode* mode, [out, retval] IAsyncOperationBoolean** operation);
+    HRESULT RequestSetCurrentDisplayModeWithHdrAsync(IHdmiDisplayMode* mode, INT32 hdrOption, [out, retval] IAsyncOperationBoolean** operation);
+}
+
+[uuid(6ce6b260-f42a-4a15-914c-7b8e2a5a65df)]
+interface IHdmiDisplayInformationStatics : IInspectable
+{
+    HRESULT GetForCurrentView([out, retval] IHdmiDisplayInformation** information);
+}

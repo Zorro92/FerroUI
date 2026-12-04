@@ -211,7 +211,24 @@ mod imp {
         let Some(device) = DEVICE.try_with(|slot| slot.borrow().clone()).ok().flatten() else {
             return;
         };
-        let this = device.as_ptr().cast::<c_void>();
+        trim_dxgi_device3(&device);
+    }
+
+    /// Trims a renderer-owned D3D11 device at suspension.
+    pub fn trim_graphics_device(device: &IUnknown) {
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: the query uses the IID of IDXGIDevice3 and a writable out pointer.
+        let hr = unsafe { device.query_interface_raw(&IDXGI_DEVICE3_GUID, &mut raw) };
+        if hr == 0 {
+            // SAFETY: QueryInterface transferred a counted reference of this interface.
+            if let Some(device3) = unsafe { ComPtr::<IUnknown>::from_raw(raw.cast()) } {
+                trim_dxgi_device3(&device3);
+            }
+        }
+    }
+
+    fn trim_dxgi_device3(device: &IUnknown) {
+        let this = device.as_raw().cast::<c_void>();
         // SAFETY: the pointer is a live `IDXGIDevice3` (the query for that
         // interface answered with it), whose vtable has `Trim` at the slot
         // named above, with this signature.
