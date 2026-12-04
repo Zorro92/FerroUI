@@ -124,7 +124,8 @@ IDENTITY=""
 PACKAGE_NAME=""
 NAME_PATTERN="[[:space:]]Name=[\"']([A-Za-z0-9.-]+)[\"']"
 [[ "$IDENTITY" =~ $NAME_PATTERN ]] && PACKAGE_NAME="${BASH_REMATCH[1]}"
-if [[ "$PACKAGE_NAME" != "$EXPECTED_NAME" ]]; then
+# A local Linux build (scripts/uwp/linux/build-xbox.sh) is the same sample as <name>.Local.
+if [[ "$PACKAGE_NAME" != "$EXPECTED_NAME" && "$PACKAGE_NAME" != "$EXPECTED_NAME.Local" ]]; then
   echo "Selected $EXPECTED_NAME but found package identity '$PACKAGE_NAME'. Install cancelled." >&2
   exit 1
 fi
