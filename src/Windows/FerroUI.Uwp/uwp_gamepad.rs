@@ -20,6 +20,39 @@ use std::time::{Duration, Instant};
 
 const IDLE_INTERVAL: Duration = Duration::from_millis(80);
 const INPUT_EPSILON: f64 = 0.005;
+/// A failure that repeats is logged at most this often, so a broken pad or
+/// motor cannot flood the log at the polling rate.
+const WARN_INTERVAL: Duration = Duration::from_secs(10);
+
+/// Rate-limits one kind of warning: the first failure is logged, then at
+/// most one per [`WARN_INTERVAL`] with the count of the ones in between.
+#[derive(Default)]
+struct WarnLimiter {
+    last: Option<Instant>,
+    suppressed: u32,
+    failing: bool,
+}
+
+impl WarnLimiter {
+    fn fail(&mut self, now: Instant, message: impl FnOnce(u32) -> String) {
+        self.failing = true;
+        if self
+            .last
+            .is_some_and(|last| now.duration_since(last) < WARN_INTERVAL)
+        {
+            self.suppressed = self.suppressed.saturating_add(1);
+            return;
+        }
+        uwp_log::warn(&message(self.suppressed));
+        self.last = Some(now);
+        self.suppressed = 0;
+    }
+
+    /// Returns whether the previous attempt had failed.
+    fn succeed(&mut self) -> bool {
+        std::mem::take(&mut self.failing)
+    }
+}
 
 /// No thread-local controller state is carried in the Send + Sync render task.
 struct PollTask;
@@ -63,6 +96,8 @@ pub(crate) struct GamepadSource {
     polling: Cell<bool>,
     pads: RefCell<Vec<AgileComPtr<IGamepad>>>,
     readings: RefCell<Vec<GamepadState>>,
+    read_warnings: RefCell<Vec<WarnLimiter>>,
+    vibration_warning: RefCell<WarnLimiter>,
     published: RefCell<Vec<GamepadState>>,
     rate: RefCell<PollRate>,
 }
@@ -100,6 +135,8 @@ impl GamepadSource {
             polling: Cell::new(false),
             pads: RefCell::new(Vec::new()),
             readings: RefCell::new(Vec::new()),
+            read_warnings: RefCell::new(Vec::new()),
+            vibration_warning: RefCell::new(WarnLimiter::default()),
             published: RefCell::new(Vec::new()),
             rate: RefCell::new(PollRate::default()),
         })
@@ -133,12 +170,17 @@ impl GamepadSource {
         {
             return Ok(count);
         }
+        let before = self.pads.borrow().len();
+        uwp_log::info(&format!("Gamepads: {before} → {count}"));
         self.pause();
         *self.pads.borrow_mut() = pads;
         if count != 0 {
             self.readings
                 .borrow_mut()
                 .resize(count, GamepadState::default());
+            self.read_warnings
+                .borrow_mut()
+                .resize_with(count, WarnLimiter::default);
             self.polling.set(true);
             self.render_loop.add(self.frame_task.clone());
             self.render_loop.wakeup();
@@ -153,6 +195,7 @@ impl GamepadSource {
             stop_vibration();
             self.pads.borrow_mut().clear();
             self.readings.borrow_mut().clear();
+            self.read_warnings.borrow_mut().clear();
             self.published.borrow_mut().clear();
             *self.rate.borrow_mut() = PollRate::default();
         }
@@ -160,8 +203,17 @@ impl GamepadSource {
 
     /// Returns a snapshot only when input changed. The idle timer defers
     /// to recent frame ticks, and is disabled while input keeps them alive.
+    ///
+    /// While the controllers rest (the idle timer is enabled), frame ticks
+    /// do not read them. The render loop runs this task on every tick,
+    /// whoever asked for the frame: the once-a-second status text of an
+    /// application, for example, costs a short burst of compositor ticks.
+    /// Reading on those inflated an idle rate of 12.5 Hz to about 19 Hz on
+    /// the console. Idle detection stays with the timer, so a resting
+    /// controller costs 12.5 reads per second and no frames, and the rate
+    /// counts reads of the controllers only.
     pub(crate) fn poll(&self, from_frame: bool) -> Option<Vec<GamepadState>> {
-        if !self.polling.get() {
+        if !self.polling.get() || (from_frame && self.idle_timer.is_enabled()) {
             return None;
         }
         let now = Instant::now();
@@ -179,24 +231,48 @@ impl GamepadSource {
         let pads = self.pads.borrow();
         let count = pads.len();
         let mut readings = self.readings.borrow_mut();
-        for (index, (pad, state)) in pads.iter().zip(readings.iter_mut()).enumerate() {
+        let mut warnings = self.read_warnings.borrow_mut();
+        for (index, ((pad, state), warning)) in pads
+            .iter()
+            .zip(readings.iter_mut())
+            .zip(warnings.iter_mut())
+            .enumerate()
+        {
             state.index = index;
             state.count = count;
-            if let Ok(raw) = pad.get().get_current_reading() {
-                state.timestamp = raw.timestamp;
-                state.buttons = GamepadButtons::from_bits_truncate(raw.buttons);
-                state.left_stick = [
-                    bounded(raw.left_thumbstick_x, -1.0),
-                    bounded(raw.left_thumbstick_y, -1.0),
-                ];
-                state.right_stick = [
-                    bounded(raw.right_thumbstick_x, -1.0),
-                    bounded(raw.right_thumbstick_y, -1.0),
-                ];
-                state.left_trigger = bounded(raw.left_trigger, 0.0);
-                state.right_trigger = bounded(raw.right_trigger, 0.0);
-            }
+            let raw = match pad.get().get_current_reading() {
+                Ok(raw) => {
+                    if warning.succeed() {
+                        uwp_log::info(&format!("Gamepad {index} reads again"));
+                    }
+                    raw
+                }
+                Err(error) => {
+                    // The pad keeps its last state: say so rather than
+                    // showing stale values silently.
+                    warning.fail(now, |suppressed| {
+                        format!(
+                            "Reading gamepad {index} failed: {error}; keeping its last state \
+                             ({suppressed} more failures since the last warning)"
+                        )
+                    });
+                    continue;
+                }
+            };
+            state.timestamp = raw.timestamp;
+            state.buttons = GamepadButtons::from_bits_truncate(raw.buttons);
+            state.left_stick = [
+                bounded(raw.left_thumbstick_x, -1.0),
+                bounded(raw.left_thumbstick_y, -1.0),
+            ];
+            state.right_stick = [
+                bounded(raw.right_thumbstick_x, -1.0),
+                bounded(raw.right_thumbstick_y, -1.0),
+            ];
+            state.left_trigger = bounded(raw.left_trigger, 0.0);
+            state.right_trigger = bounded(raw.right_trigger, 0.0);
         }
+        drop(warnings);
         let mut published = self.published.borrow_mut();
         let changed = published.len() != readings.len()
             || readings
@@ -237,7 +313,20 @@ impl GamepadSource {
         {
             return Ok(());
         }
-        pad.get().set_vibration(to_vibration(motors))?;
+        if let Err(error) = pad.get().set_vibration(to_vibration(motors)) {
+            // The level is not recorded, so the next call retries: limit the
+            // warnings, which could otherwise come once per frame.
+            self.vibration_warning
+                .borrow_mut()
+                .fail(Instant::now(), |suppressed| {
+                    format!(
+                        "Setting the vibration of gamepad {index} failed: {error} \
+                         ({suppressed} more failures since the last warning)"
+                    )
+                });
+            return Err(error);
+        }
+        self.vibration_warning.borrow_mut().succeed();
         if motors == GamepadMotors::default() {
             active.remove(&index);
         } else {

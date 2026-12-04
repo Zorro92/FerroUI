@@ -130,7 +130,7 @@ pub use focus_changed_event_args::FocusChangedEventArgs;
 pub(crate) use focus_helpers::FocusHelpers;
 pub use focus_changing_event_args::FocusChangingEventArgs;
 pub use focus_manager::FocusManager;
-pub use gamepad_state::{GamepadButtons, GamepadMotors, GamepadState};
+pub use gamepad_state::{follow_active_gamepad, GamepadButtons, GamepadMotors, GamepadState};
 pub use gestures::Gestures;
 pub use holding_routed_event_args::{HoldingRoutedEventArgs, HoldingState};
 pub use i_clickable_control::IClickableControl;
