@@ -149,10 +149,11 @@ EXE="$BUILD/target/$TARGET/$PROFILE_DIR/$SLUG.exe"
 # As in CI: the executable (ANGLE, HarfBuzz and Skia are linked statically), the logos, and the manifest
 # with a version stamped in.
 #
-# Version 0.2.<days since 2026-01-01>.<minute of the day, UTC>: every field stays below 65536 (until
-# the year 2205), it rises with every build a minute or more apart, and it sorts above every CI build
-# (0.1.<run number>.<attempt>), so a local build always replaces the installed one. A later CI build
-# does not replace a local one; uninstall the local build first (or bump the CI scheme).
+# A local build is its own package: identity <Name>.Local and display name "<name> (local)", so it
+# installs next to the CI build of the same sample instead of over it, and neither blocks the other's
+# updates (deploy-xbox.sh never uninstalls). Version 0.2.<days since 2026-01-01>.<minute of the day,
+# UTC>: every field stays below 65536 (until the year 2205) and it rises with every build a minute or
+# more apart, so each local build replaces the previous local one.
 step "Laying out the package"
 NOW="$(date -u +%s)"
 DAYS=$(( (NOW - 1767225600) / 86400 ))
@@ -172,10 +173,15 @@ import xml.etree.ElementTree as ET
 
 source, target, version = sys.argv[1:]
 text = open(source, encoding="utf-8").read()
-# Only the Version attribute of <Identity> changes; the rest of the file is kept byte for byte.
+# Only the Version and Name of <Identity> and the display names change; the rest is kept byte for byte.
 text, count = re.subn(r'(<Identity\b[^>]*?\bVersion=")[^"]*(")', lambda m: m.group(1) + version + m.group(2), text, count=1)
 if count != 1:
     sys.exit("no <Identity Version=...> in " + source)
+text, count = re.subn(r'(<Identity\b[^>]*?\bName=")([^"]*)(")', lambda m: m.group(1) + m.group(2) + ".Local" + m.group(3), text, count=1)
+if count != 1:
+    sys.exit("no <Identity Name=...> in " + source)
+text = re.sub(r'(<DisplayName>)([^<]*)(</DisplayName>)', lambda m: m.group(1) + m.group(2) + " (local)" + m.group(3), text, count=1)
+text = re.sub(r'(<uap:VisualElements\b[^>]*?\bDisplayName=")([^"]*)(")', lambda m: m.group(1) + m.group(2) + " (local)" + m.group(3), text, count=1)
 open(target, "w", encoding="utf-8", newline="").write(text)
 ns = "{http://schemas.microsoft.com/appx/manifest/foundation/windows10}"
 identity = ET.fromstring(text.encode("utf-8")).find(ns + "Identity")
