@@ -6,13 +6,11 @@ name: Xbox UWP
 # hand with scripts/uwp/console/deploy-xbox.sh; this workflow only builds, packages and inspects.
 
 on:
-  push:
-    branches: [xbox-uwp, xbox-angle-probe]
-    # A change of the documentation, or of the scripts run against the console by hand
-    # (scripts/uwp/console), alone builds nothing: no step of the build reads them. The scripts of
-    # the steps (scripts/uwp/*.ps1, make-logos.py) still start a run. scripts/uwp/console/deploy-xbox.sh
-    # skips such commits with the same list (its DOCS_ONLY); keep the two equal.
-    paths-ignore: ['**/*.md', 'docs/**', 'scripts/uwp/console/**']
+  # Started by hand only (Actions tab, or `gh workflow run xbox-uwp.yml --ref <branch> -f apps=...`):
+  # console test packages are built on Linux (scripts/uwp/linux/build-xbox.sh), so a run is the
+  # final check on Windows tools (clippy, import audit, WACK) when a piece of work is done, not a
+  # step of every push. A full run is long mainly because the workspace's own crates compile on a
+  # four-core runner; sccache (below) keeps their compiled output between runs.
   workflow_dispatch:
     inputs:
       apps:
@@ -116,6 +114,17 @@ jobs:
           key: xbox-uwp-crt-static
           cache-on-failure: true
 
+      # rust-cache keeps the registry and the dependencies' build output but never the workspace's
+      # own crates, which take most of the build (about 23 minutes for 13 crates). sccache caches
+      # every crate's compilation in the GitHub Actions cache, so an unchanged FerroUI crate is not
+      # compiled again.
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - name: Use sccache for rustc
+        shell: bash
+        run: |
+          echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
+          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+
       # Skia with the static C runtime. rust-skia asks for the binary of the key with the suffix
       # `-static` when `crt-static` is set (skia-bindings, build_support/binary_cache/binaries.rs),
       # and publishes none for Windows: the bindings then compile Skia from source with /MT
@@ -163,6 +172,10 @@ jobs:
             args+=(--features control-catalog-xbox/debug-server)
           fi
           cargo clippy --locked --profile "$PROFILE" --no-deps --target "$TARGET" -p ferroui-uwp "${args[@]}" -- -D warnings
+
+      - name: Compiler cache statistics
+        shell: bash
+        run: sccache --show-stats
 
       - name: Keep the Skia archive for the next runs
         id: skia-archive

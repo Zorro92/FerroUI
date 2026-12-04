@@ -92,7 +92,12 @@ if [[ -z "$DIR" ]]; then
       done
       sleep 3
     done
-    [[ -n "$RUN_ID" ]] || { echo "No run of $WORKFLOW for ${SHA:0:7} after 2 minutes." >&2; exit 1; }
+    if [[ -z "$RUN_ID" ]]; then
+      echo "No run of $WORKFLOW for ${SHA:0:7} after 2 minutes. The workflow runs only when started by hand:" >&2
+      echo "  gh workflow run $WORKFLOW -R $REPO --ref $BRANCH -f apps=$APP" >&2
+      echo "or build locally with scripts/uwp/linux/build-xbox.sh --app $APP and pass its folder." >&2
+      exit 1
+    fi
     if [[ "$(gh run view -R "$REPO" "$RUN_ID" --json status -q .status)" != completed ]]; then
       echo "Waiting for the run $RUN_ID (${SHA:0:7})..."
       gh run watch -R "$REPO" "$RUN_ID" >/dev/null || true
