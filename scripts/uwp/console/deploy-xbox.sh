@@ -16,6 +16,11 @@
 # It only installs and launches the selected sample's package. It never uninstalls a package: an older build of
 # the sample is replaced by the install, as every build has a higher version.
 set -euo pipefail
+# On a machine that shares one console between projects, take the console lock first
+# (`xbox-lock claim FerroUI "<what>" <minutes>`); this refuses to run while someone else holds it.
+if command -v xbox-lock >/dev/null 2>&1; then
+  xbox-lock check FerroUI || exit 3
+fi
 
 APP=controller
 if [[ "${1:-}" == --app ]]; then
