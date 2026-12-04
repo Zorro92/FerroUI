@@ -9,6 +9,11 @@
 # Set XBOX_USER and XBOX_PASS too if Device Portal authentication is turned on in Dev Home. scripts/uwp/console/deploy-xbox.sh runs this
 # before every launch.
 set -euo pipefail
+# On a machine that shares one console between projects, take the console lock first
+# (`xbox-lock claim FerroUI "<what>" <minutes>`); this refuses to run while someone else holds it.
+if command -v xbox-lock >/dev/null 2>&1; then
+  xbox-lock check FerroUI || exit 3
+fi
 
 : "${XBOX_HOST:?Set XBOX_HOST to the address of the Xbox (shown in Dev Home)}"
 BASE="https://$XBOX_HOST:11443"
