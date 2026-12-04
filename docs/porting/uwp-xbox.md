@@ -153,6 +153,27 @@ The workflow `.github/workflows/xbox-uwp.yml` (a push to `xbox-uwp`, or by hand)
 
 On the console, by hand: `XBOX_HOST=<address> scripts/uwp/console/deploy-xbox.sh` installs the build of the workflow's run for `HEAD` (or a folder) through Device Portal and launches it; it only installs and launches this sample's package and never uninstalls anything. `scripts/uwp/console/xbox-screenshot.sh` saves the screen. Both are adapted from a sister project's.
 
+### Local Linux build
+
+A developer fast path for trying a small change on the console in minutes; the workflow stays the final check (it alone runs clippy, the import audit and the certification kit).
+
+```sh
+scripts/uwp/linux/build-xbox.sh --app controller|catalog|probe [--profile <cargo profile, default fast-release as in CI>]
+XBOX_HOST=<address> scripts/uwp/console/deploy-xbox.sh --app <same app> <folder the script printed>
+```
+
+The script builds the sample for `x86_64-pc-windows-msvc` with `+crt-static` and the other flags of the workflow, lays the package out as CI does (the executable, the logos of `make-logos.py`, the manifest with a stamped version), packs it with `makemsix`, signs it with `osslsigncode` (SHA-256) with a self-signed certificate whose subject is the manifest's `Publisher`, and writes `<identity>.cer` next to the `.msix`. The version is `0.2.<days since 2026-01-01>.<minute of the day, UTC>`: every field stays below 65536, it rises with each build, and it sorts above every CI build (`0.1.<run>.<attempt>`), so a local build replaces the installed one; a later CI build does not replace a local one until the local package is uninstalled.
+
+Prerequisites, set through environment variables (see the head of the script):
+
+- `podman`. The compilers run in the image of `scripts/uwp/linux/Containerfile` (clang-cl, lld-link, llvm-lib, libclang, cargo-xwin), built on first use as `FERROUI_XWIN_IMAGE` (default `localhost/ferroui-xwin:1`). Rust and the `x86_64-pc-windows-msvc` target come from the host's rustup, mounted into the container; the host's `sccache` wrapper and `mold` flag are turned off inside.
+- `XWIN_DIR`: the cargo-xwin cache with the MSVC CRT and Windows SDK (default `~/.cache/cargo-xwin`; about 1.2 GB, downloaded on first use if empty).
+- `MSIX_TOOLS_DIR`: a folder with `msix-build/bin/makemsix` (and its `msix-build/lib/libmsix.so`) and `osslsigncode-build/osslsigncode`, built from microsoft/msix-packaging and osslsigncode; or `MAKEMSIX` and `OSSLSIGNCODE` naming the programs, or both on `PATH`.
+- `gh`, signed in: Skia with the static runtime is not built locally. The script downloads the archive CI built (artifact `skia-binaries-x86_64-pc-windows-msvc-static` of the newest run that has it, or of `SKIA_RUN_ID`) once and feeds it through `SKIA_BINARIES_URL`.
+- `FERROUI_LOCAL_BUILD_DIR`: build output, the Skia archive, the test certificates and the packages (default `target/xbox-local`); the folder `out/<package>` in it is what `deploy-xbox.sh` takes. Keep it on a disk with room: a release build of one sample is several GB.
+
+The test certificate's key stays in that folder and is never committed. The package carries no `resources.pri` (neither does CI's), which is why the generic pack-and-sign script of the sister toolkit, which requires one, is not used.
+
 ### 5.1 What the first green runs showed [CI]
 
 Runs 46631624221 (commit `bf830f4`) and 46633857471 (commit `2583af5`), `windows-latest`: the sample builds in release with the static runtime, Skia from the cached archive, clippy of the host and the sample with `-D warnings` passes, and the package is packed and signed.
