@@ -1,0 +1,6 @@
+# The build environment of scripts/uwp/linux/build-xbox.sh: clang-cl, lld-link, llvm-lib and libclang
+# (bindgen of the ANGLE binding) and cargo-xwin. Rust, Cargo and the Windows SDK/CRT come from the host
+# through bind mounts, so the image holds no toolchain state of its own.
+FROM registry.fedoraproject.org/fedora:45
+RUN dnf install -y clang lld llvm clang-devel python3-pip && dnf clean all \
+ && pip install --no-cache-dir cargo-xwin==0.23.1
