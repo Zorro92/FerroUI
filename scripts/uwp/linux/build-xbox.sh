@@ -13,6 +13,10 @@
 #                            (default: target/xbox-local in the repository)
 #   XWIN_DIR                 cargo-xwin cache with the splatted MSVC CRT and Windows SDK (it holds
 #                            xwin/crt and xwin/sdk; default: ~/.cache/cargo-xwin, filled on first use)
+#   XWIN_VERSION             Visual Studio manifest cargo-xwin takes the CRT from (default: 18). The
+#                            Skia archive of CI is compiled with the STL of the runner's Visual
+#                            Studio, which calls vectorized helpers (__std_min_element_f_, ...) the
+#                            CRT of VS 17 (14.44) lacks; keep one cache directory per version.
 #   MSIX_TOOLS_DIR           folder with msix-build/bin/makemsix (+ msix-build/lib/libmsix.so) and
 #                            osslsigncode-build/osslsigncode; MAKEMSIX and OSSLSIGNCODE name the
 #                            programs directly instead (default: found on PATH)
@@ -119,6 +123,8 @@ podman run --rm --security-opt label=disable \
   -e PATH="$CARGO_DIR/bin:/usr/local/bin:/usr/bin" \
   -e CARGO_TARGET_DIR="$BUILD/target" \
   -e XWIN_CACHE_DIR="$XWIN" \
+  -e XWIN_VERSION="${XWIN_VERSION:-18}" \
+  -e XWIN_ACCEPT_LICENSE=1 \
   -e RUSTC_WRAPPER= \
   -e CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS= \
   -e CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static" \
@@ -202,7 +208,7 @@ MSIX="$OUT/${IDENTITY}_${VERSION}_x64.msix"
 UNSIGNED="$PKG/unsigned.msix"
 rm -f -- "$UNSIGNED"
 "$MAKEMSIX" pack -d "$LAYOUT" -p "$UNSIGNED"
-"$OSSLSIGNCODE" sign -certs "$CRT" -key "$KEY" -h sha256 -in "$UNSIGNED" -out "$MSIX"
+"$OSSLSIGNCODE" sign -certs "$CRT" -key "$KEY" -in "$UNSIGNED" -out "$MSIX"
 rm -f -- "$UNSIGNED"
 openssl x509 -in "$CRT" -outform DER -out "$OUT/$IDENTITY.cer"
 "$OSSLSIGNCODE" verify -CAfile "$CRT" -in "$MSIX" >/dev/null || fail "the signature of $MSIX does not verify"
