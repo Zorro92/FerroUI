@@ -1,6 +1,6 @@
 //! D3D11 and DXGI operations outside the framework's public bindings.
 
-use crate::results::{Failure, Result};
+use crate::results::{query_ready, Failure, Result};
 use ferroui_microcom::{ComPtr, Guid, HResult, IUnknown, Interface};
 use ferroui_win32::direct_x::*;
 use serde_json::{json, Value};
@@ -452,6 +452,26 @@ impl Context {
         }
     }
 
+    /// Copies a pre-filled texture with the same format and dimensions on this device.
+    pub fn copy(&self, destination: &ID3D11Texture2D, source: &ID3D11Texture2D) {
+        // SAFETY: both resources belong to this immediate context and have matching descriptors.
+        unsafe {
+            method!(self.0, 47, unsafe extern "system" fn(Raw, Raw, Raw))(
+                self.0.as_raw().cast(),
+                destination.as_raw().cast(),
+                source.as_raw().cast(),
+            );
+        }
+    }
+
+    /// Releases bindings and submits deferred resource destruction. Call after EGL
+    /// no longer owns the device state, or on the producer-only device.
+    pub fn clear_and_flush(&self) {
+        // SAFETY: this is ID3D11DeviceContext::ClearState on the immediate context.
+        unsafe { method!(self.0, 110, unsafe extern "system" fn(Raw))(self.0.as_raw().cast()) };
+        self.flush();
+    }
+
     pub fn flush(&self) {
         // SAFETY: this is ID3D11DeviceContext::Flush on the immediate context.
         unsafe { method!(self.0, 111, unsafe extern "system" fn(Raw))(self.0.as_raw().cast()) };
@@ -479,7 +499,7 @@ impl Context {
 
     fn wait<T>(&self, query: &IUnknown, result: &mut T) -> Result {
         self.flush();
-        let deadline = Instant::now() + Duration::from_millis(500);
+        let deadline = Instant::now() + Duration::from_secs(1);
         loop {
             // SAFETY: caller supplies the SDK result type for this completed query.
             let code = unsafe {
@@ -495,10 +515,9 @@ impl Context {
                     1,
                 )
             };
-            if code == 0 {
+            if query_ready(code)? {
                 return Ok(());
             }
-            check("GetData", code)?;
             if Instant::now() >= deadline {
                 return Err(Failure::new("D3D11 query timed out"));
             }

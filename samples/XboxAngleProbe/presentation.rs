@@ -162,64 +162,87 @@ pub fn draw(
     values["created"] = json!(true);
     values["color_spaces"] = nested(d3d::color_spaces(&chain, color_space));
     values["output"] = nested(d3d::output(&chain));
-    let back_buffer = d3d::back_buffer(&chain)?;
+    let result = (|| {
+        let back_buffer = d3d::back_buffer(&chain)?;
 
-    let matches: Vec<_> = gfx
-        .configs_for(format, false)
-        .into_iter()
-        .map(|config| config.id())
-        .collect();
-    values["matching_egl_configs"] = json!(matches);
-    let mut attempt = Failure::unsupported("No usable EGL config");
-    let mut attempts = Vec::new();
-    let mut target = None;
-    for config in import_configs(gfx, format, false) {
-        let result = gfx
-            .wrap(
-                config,
-                back_buffer.as_raw() as isize,
-                EGL_D3D_TEXTURE_ANGLE,
-                size,
-                false,
-            )
-            .and_then(|surface| {
-                surface.make_current()?;
-                Ok(surface)
-            });
-        match result {
-            Ok(surface) => {
-                values["egl_config_used"] = json!(config.id());
-                target = Some(surface);
-                break;
-            }
-            Err(error) => {
-                attempts.push(json!({"id": config.id(), "detail": error.detail, "egl": error.egl}));
-                attempt = error;
+        let matches: Vec<_> = gfx
+            .configs_for(format, false)
+            .into_iter()
+            .map(|config| config.id())
+            .collect();
+        values["matching_egl_configs"] = json!(matches);
+        let mut attempt = Failure::unsupported("No usable EGL config");
+        let mut attempts = Vec::new();
+        let mut target = None;
+        for config in import_configs(gfx, format, false) {
+            let base_config = gfx.fallback_config().id();
+            let mut context_config = base_config;
+            let result = gfx
+                .wrap(
+                    config,
+                    back_buffer.as_raw() as isize,
+                    EGL_D3D_TEXTURE_ANGLE,
+                    size,
+                    false,
+                )
+                .and_then(|mut surface| {
+                    match surface.make_current() {
+                        // Retry the same surface. A different result identifies the
+                        // original context/surface pairing as the compatibility issue.
+                        Err(error) if error.egl == Some(0x3009) && config.id() != base_config => {
+                            attempts.push(json!({
+                                "id": config.id(), "context_config": base_config,
+                                "detail": error.detail, "egl": error.egl,
+                                "reason": "EGL_BAD_MATCH with the base context"
+                            }));
+                            context_config = config.id();
+                            surface.make_current_matching(config)?;
+                        }
+                        result => result?,
+                    }
+                    Ok(surface)
+                });
+            match result {
+                Ok(surface) => {
+                    values["egl_config_used"] = json!(config.id());
+                    values["egl_context_config_used"] = json!(context_config);
+                    target = Some(surface);
+                    break;
+                }
+                Err(error) => {
+                    attempts.push(json!({"id": config.id(), "context_config": context_config, "detail": error.detail, "egl": error.egl}));
+                    attempt = error;
+                }
             }
         }
-    }
-    values["wrap_attempts"] = json!(attempts);
-    let target = target.ok_or(attempt)?;
-    let gain = if format == RGBA16F { "2.5" } else { "0.9" };
-    let program = gfx.program(&format!(
+        values["wrap_attempts"] = json!(attempts);
+        let target = target.ok_or(attempt)?;
+        let gain = if format == RGBA16F { "2.5" } else { "0.9" };
+        let program = gfx.program(&format!(
         "precision highp float; varying vec2 uv; void main() {{ gl_FragColor = vec4(uv.x * {gain}, uv.y * .75, .25, 1.); }}"
     ))?;
-    gfx.draw(&program, (size.0 as i32, size.1 as i32))?;
-    let readback = check_gradient(gfx, size, format, values);
-    gfx.finish();
-    drop(target);
-    gfx.current_base()?;
+        gfx.draw(&program, (size.0 as i32, size.1 as i32))?;
+        let readback = check_gradient(gfx, size, format, values);
+        drop(program);
+        gfx.finish_group();
+        drop(target);
+        gfx.current_base()?;
 
-    log_info(&format!("SHOWING {name} {}x{}", size.0, size.1));
-    let code = chain.present(1, 0);
-    values["present_hresult"] = json!(format!("0x{:08X}", code as u32));
-    if code >= 0 {
-        hold_for(window, hold)?;
-    }
-    drop(back_buffer);
+        log_info(&format!("SHOWING {name} {}x{}", size.0, size.1));
+        let code = chain.present(1, 0);
+        values["present_hresult"] = json!(format!("0x{:08X}", code as u32));
+        if code >= 0 {
+            hold_for(window, hold)?;
+        }
+        readback
+    })();
     drop(chain);
-    d3d::Context::new(&device.object)?.flush();
-    readback
+    // DXGI can defer flip-chain destruction even after its COM references
+    // fall out of scope. Flush on failures as well as successful presents.
+    if let Ok(context) = d3d::Context::new(&device.object) {
+        context.flush();
+    }
+    result
 }
 
 pub fn hold_for(window: &RawWindow, hold: Duration) -> Result {

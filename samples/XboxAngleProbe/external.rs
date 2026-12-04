@@ -3,7 +3,7 @@
 use crate::angle::{import_configs, Graphics, Image, Program, Surface};
 use crate::d3d::{self, Context, Device, Locked, SharedHandle, BGRA8, NV12, P010, RGB10, RGBA16F};
 use crate::probe::{checkpoint, nested};
-use crate::results::{stats, Failure, Result};
+use crate::results::{record, stats, Failure, Result};
 use crate::timer::Timer;
 use ferroui_microcom::{ComPtr, IUnknown, Interface};
 use ferroui_opengl::egl::egl_consts::{
@@ -114,24 +114,12 @@ pub fn measure(
             .object
     };
     let texture = d3d::texture(producer, case.size, case.format, case.route.misc())?;
-    let context = Context::new(producer)?;
     let nt = matches!(case.route, Route::NtPbuffer | Route::NtImage);
     let shared = if case.route.misc().0 != 0 {
         Some(d3d::share(&texture, nt)?)
     } else {
         None
     };
-    let writer_mutex = if nt { Some(get_mutex(&texture)?) } else { None };
-    let event = if nt {
-        None
-    } else {
-        Some(d3d::query(producer, 0)?)
-    };
-    let first = Frame::new(case.format, case.size, false)?;
-    let second = Frame::new(case.format, case.size, true)?;
-    let program = sampling_program(gfx, case.format)?;
-    let timer = Timer::new(gfx, same_device);
-    values["gpu_timer"] = json!(timer.backend());
     values["consumer_device_source"] = json!(if angle.is_ok() {
         "EGL_EXT_device_query"
     } else {
@@ -142,13 +130,7 @@ pub fn measure(
     } else {
         "D3D11_EVENT_and_Flush"
     });
-    let source = Producer {
-        context,
-        texture,
-        event,
-        mutex: writer_mutex,
-    };
-    let import = || -> Result<(Imported<'_, '_>, Option<Locked>)> {
+    let import = |key| -> Result<(Imported<'_, '_>, Option<Locked>)> {
         let opened = match shared.as_ref() {
             Some(handle) if !matches!(case.route, Route::LegacyEgl) => {
                 let angle = angle.as_ref().map_err(|error| Failure {
@@ -160,12 +142,12 @@ pub fn measure(
             }
             _ => None,
         };
-        let consumer = opened.as_ref().unwrap_or(&source.texture);
+        let consumer = opened.as_ref().unwrap_or(&texture);
         let mutex = if nt { Some(get_mutex(consumer)?) } else { None };
         // Creating or binding an image can access the resource, so take ownership first.
         let lock = mutex
             .as_ref()
-            .map(|mutex| Locked::acquire(mutex, 1, 0))
+            .map(|mutex| Locked::acquire(mutex, key, 0))
             .transpose()?;
         let mut images = Vec::new();
         let mut pbuffer = None;
@@ -206,6 +188,10 @@ pub fn measure(
                     }
                 }
                 if pbuffer.is_none() {
+                    if matches!(case.format, NV12 | P010) && last.egl == Some(0x300C) {
+                        last.status = "unsupported";
+                        last.detail = "pbuffer client buffers can't be planar YUV".into();
+                    }
                     return Err(last);
                 }
             }
@@ -223,11 +209,59 @@ pub fn measure(
         ))
     };
 
+    // Probe import on the fresh resource before creating a query or writing a
+    // frame. This tests API acceptance only. The timed passes verify pixels.
+    let preflight = import(0);
+    values["import"] = record(
+        "import",
+        json!({}),
+        json!({}),
+        preflight.as_ref().map(|_| ()).map_err(|error| Failure {
+            detail: error.detail.clone(),
+            ..*error
+        }),
+    );
+    let (imported, lock) = preflight?;
+    gfx.finish();
+    drop(imported);
+    if let Some(lock) = lock {
+        lock.release()?;
+    }
+
+    let context = Context::new(producer)?;
+    let writer_mutex = if nt { Some(get_mutex(&texture)?) } else { None };
+    let event = if nt {
+        None
+    } else {
+        Some(d3d::query(producer, 0)?)
+    };
+    let first = Frame::new(case.format, case.size, false)?;
+    let second = Frame::new(case.format, case.size, true)?;
+    let program = sampling_program(gfx, case.format)?;
+    let timer = Timer::new(gfx, same_device);
+    values["gpu_timer"] = json!(timer.backend());
+    let source = Producer {
+        context,
+        texture: &texture,
+        event,
+        mutex: writer_mutex,
+    };
+    let seed = source.upload(&first);
+    values["initial_write_sync"] = record(
+        "initial_write_sync",
+        json!({}),
+        json!({}),
+        seed.as_ref().map(|()| ()).map_err(|error| Failure {
+            detail: error.detail.clone(),
+            ..*error
+        }),
+    );
+    seed?;
+
     let mut cpu_ms = Vec::with_capacity(FRAMES);
     let mut gpu_ms = Vec::with_capacity(FRAMES);
     let mut readback = Vec::new();
     let mut timer_failure = None;
-    source.write(&first)?;
     for frame in 0..FRAMES {
         checkpoint(window)?;
         // Keyed resources hand the same immutable frame back to the consumer for this pass.
@@ -236,7 +270,7 @@ pub fn measure(
         }
         let start = Instant::now();
         timer.start();
-        let imported = import();
+        let imported = import(1);
         let draw = match &imported {
             Ok((texture, _)) => texture.draw(gfx, &program),
             Err(_) => Ok(()),
@@ -245,6 +279,7 @@ pub fn measure(
         timer.stop();
         gfx.finish();
         let (imported, lock) = imported?;
+        drop(imported);
         if let Some(lock) = lock {
             lock.release()?;
         }
@@ -260,7 +295,6 @@ pub fn measure(
             values["readback"] = json!(readback);
             result?;
         }
-        drop(imported);
     }
     values["readback"] = json!(readback);
     values["import_draw_cpu"] = stats(cpu_ms, "ms/frame");
@@ -271,28 +305,67 @@ pub fn measure(
 
     // Re-import each producer update, because some ANGLE implementations copy
     // planar textures at import. Alternating patterns detects stale frames.
-    let mut handoff = Vec::with_capacity(FRAMES);
-    for frame in 0..FRAMES {
-        checkpoint(window)?;
-        let pattern = if frame % 2 == 0 { &second } else { &first };
-        let start = Instant::now();
-        source.write(pattern)?;
-        let (imported, lock) = import()?;
-        let draw = imported.draw(gfx, &program);
-        gfx.finish();
-        if let Some(lock) = lock {
-            lock.release()?;
+    let mut handoff = |write: &mut dyn FnMut(&Frame, usize) -> Result| -> Result<Value> {
+        let mut times = Vec::with_capacity(FRAMES);
+        for frame in 0..FRAMES {
+            checkpoint(window)?;
+            let index = (frame + 1) % 2;
+            let pattern = [&first, &second][index];
+            let start = Instant::now();
+            write(pattern, index)?;
+            let (imported, lock) = import(1)?;
+            let draw = imported.draw(gfx, &program);
+            gfx.finish();
+            drop(imported);
+            if let Some(lock) = lock {
+                lock.release()?;
+            }
+            draw?;
+            times.push(start.elapsed().as_secs_f64() * 1000.0);
+            if frame < 2 {
+                let result = verify(gfx, pattern, &mut readback);
+                values["readback"] = json!(readback);
+                result?;
+            }
         }
-        draw?;
-        handoff.push(start.elapsed().as_secs_f64() * 1000.0);
-        if frame < 2 {
-            let result = verify(gfx, pattern, &mut readback);
-            values["readback"] = json!(readback);
-            result?;
+        Ok(stats(times, "ms/frame"))
+    };
+    let cpu = handoff(&mut |frame, _| source.upload(frame));
+    let gpu = (|| {
+        // Prefill both sources outside the timed loop. The producer command stream
+        // orders these uploads before CopyResource, including for keyed destinations.
+        let make_source = |frame: &Frame| -> Result<ComPtr<ID3D11Texture2D>> {
+            let texture = d3d::texture(producer, case.size, case.format, Misc(0))?;
+            source.context.update(&texture, frame.pitch, &frame.bytes);
+            Ok(texture)
+        };
+        let textures = [make_source(&first)?, make_source(&second)?];
+        let ready = d3d::query(producer, 0)?;
+        source.context.wait_for_write(&ready)?;
+        handoff(&mut |_, index| source.copy(&textures[index]))
+    })();
+    for (metric, operation, result) in [
+        ("write_sync_import_draw_cpu", "UpdateSubresource", &cpu),
+        (
+            "write_sync_import_draw_gpu_copy",
+            "CopyResource from prefilled GPU texture",
+            &gpu,
+        ),
+    ] {
+        if let Ok(times) = result {
+            values[metric] = times.clone();
         }
+        values["producer_write_results"][metric] = record(
+            metric,
+            json!({"producer_write": operation}),
+            json!({}),
+            result.as_ref().map(|_| ()).map_err(|error| Failure {
+                detail: error.detail.clone(),
+                ..*error
+            }),
+        );
     }
-    values["write_sync_import_draw_cpu"] = stats(handoff, "ms/frame");
-    Ok(())
+    cpu.and(gpu).map(|_| ())
 }
 
 fn get_mutex(texture: &ComPtr<ID3D11Texture2D>) -> Result<ComPtr<IDXGIKeyedMutex>> {
@@ -301,22 +374,29 @@ fn get_mutex(texture: &ComPtr<ID3D11Texture2D>) -> Result<ComPtr<IDXGIKeyedMutex
         .map_err(|error| d3d::hr("IDXGIKeyedMutex", error))
 }
 
-struct Producer {
+struct Producer<'a> {
     context: Context,
-    texture: ComPtr<ID3D11Texture2D>,
+    texture: &'a ID3D11Texture2D,
     event: Option<ComPtr<IUnknown>>,
     mutex: Option<ComPtr<IDXGIKeyedMutex>>,
 }
 
-impl Producer {
-    fn write(&self, frame: &Frame) -> Result {
+impl Producer<'_> {
+    fn upload(&self, frame: &Frame) -> Result {
+        self.write(|| self.context.update(self.texture, frame.pitch, &frame.bytes))
+    }
+
+    fn copy(&self, source: &ID3D11Texture2D) -> Result {
+        self.write(|| self.context.copy(self.texture, source))
+    }
+
+    fn write(&self, write: impl FnOnce()) -> Result {
         let lock = self
             .mutex
             .as_ref()
             .map(|mutex| Locked::acquire(mutex, 0, 1))
             .transpose()?;
-        self.context
-            .update(&self.texture, frame.pitch, &frame.bytes);
+        write();
         if let Some(event) = &self.event {
             self.context.wait_for_write(event)?;
         }
