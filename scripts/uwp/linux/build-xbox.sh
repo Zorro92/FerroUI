@@ -126,11 +126,20 @@ step "Building $SLUG ($PROFILE, $TARGET)"
 # A killed or interrupted script must not leave the build running: stopping the podman client does not
 # stop the container, so it gets a name and is stopped on exit.
 CONTAINER="ferroui-xbox-build-$$"
+# Parts of the cargo and rustup homes may be symlinks to another disk (registry, toolchains); their
+# targets are mounted at their own paths so the links resolve inside the container too.
+LINKED_MOUNTS=()
+for link in "$CARGO_DIR"/* "$RUSTUP_DIR"/*; do
+  if [[ -L "$link" ]]; then
+    target="$(readlink -f "$link")"
+    LINKED_MOUNTS+=(-v "$target:$target")
+  fi
+done
 trap 'podman stop -i -t 5 "$CONTAINER" >/dev/null 2>&1 || true' EXIT
 trap 'exit 130' INT TERM HUP
 podman run --rm --name "$CONTAINER" --security-opt label=disable \
   -v "$ROOT:$ROOT" -v "$BUILD:$BUILD" -v "$XWIN:$XWIN" \
-  -v "$CARGO_DIR:$CARGO_DIR" -v "$RUSTUP_DIR:$RUSTUP_DIR" \
+  -v "$CARGO_DIR:$CARGO_DIR" -v "$RUSTUP_DIR:$RUSTUP_DIR" "${LINKED_MOUNTS[@]}" \
   -w "$ROOT" \
   -e CARGO_HOME="$CARGO_DIR" -e RUSTUP_HOME="$RUSTUP_DIR" \
   -e PATH="$CARGO_DIR/bin:/usr/local/bin:/usr/bin" \
