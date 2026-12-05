@@ -26,8 +26,18 @@
 //! | D-pad / Left stick | `GamepadDPad*` (203..=206), `GamepadLeftThumbstick*` (211..=214) | `Key::Up`, `Down`, `Left`, `Right` |
 //! | A | `GamepadA` (195) | `Key::Enter` (clicks the focused button; repeats dropped) |
 //! | B | `GamepadB` (196) | `Key::Escape` |
-//! | LB / RB | `GamepadLeftShoulder` (200), `GamepadRightShoulder` (199) | none yet: the framework has no shoulder keys until upstream #1468; the application gets them through `key_input` |
-//! | View | `GamepadView` (208) | none: the host closes the application |
+//! | X | `GamepadX` (197) | `Key::Space` |
+//! | Y | `GamepadY` (198) | `Key::Apps` (the browser's `ContextMenu`) |
+//! | LB / RB | `GamepadLeftShoulder` (200), `GamepadRightShoulder` (199) | `Key::PageUp`, `Key::PageDown` |
+//! | Menu | `GamepadMenu` (207) | `Key::MediaPlayPause` |
+//! | View | `GamepadView` (208) | none: the host closes the application (the browser sends `Key::BrowserBack`) |
+//! | Triggers, right stick, stick clicks | 201, 202, 209, 210, 215..=218 | none, as in the browser |
+//!
+//! The keys are those of the browser backend's gamepad (`gamepad.ts`), so an
+//! application sees one controller on both. The differences: View closes the
+//! application here; the physical key is `PhysicalKey::None` (the browser sends
+//! the codes of the keys); and the system's auto-repeat repeats every held
+//! button but A, where the browser repeats only the directions, LB and RB.
 //!
 //! Keyboard keys go through the tables of the Windows backend without calling
 //! user32's `MapVirtualKey` or `ToUnicodeEx`, with the modifiers the window
@@ -82,7 +92,7 @@ pub enum KeyAction {
     /// A repeated key-down of A: marked handled and not forwarded, so that
     /// holding A neither clicks again nor clicks the next focused button.
     DropRepeat,
-    /// Not forwarded to FerroUI (e.g. X, Y, Menu, triggers).
+    /// Not forwarded to FerroUI (e.g. the triggers and the right stick).
     Ignore,
 }
 
@@ -112,6 +122,11 @@ pub fn gamepad_key(virtual_key: i32) -> Option<Key> {
         GAMEPAD_DPAD_RIGHT | GAMEPAD_LEFT_THUMBSTICK_RIGHT => Key::Right,
         GAMEPAD_A => Key::Enter,
         GAMEPAD_B => Key::Escape,
+        GAMEPAD_X => Key::Space,
+        GAMEPAD_Y => Key::Apps,
+        GAMEPAD_LEFT_SHOULDER => Key::PageUp,
+        GAMEPAD_RIGHT_SHOULDER => Key::PageDown,
+        GAMEPAD_MENU => Key::MediaPlayPause,
         _ => return None,
     })
 }
@@ -394,7 +409,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_d_pad_left_stick_a_and_b_become_the_keys_of_xy_focus() {
+    fn the_buttons_become_the_keys_of_the_browser_gamepad() {
         assert_eq!(Some(Key::Up), gamepad_key(GAMEPAD_DPAD_UP));
         assert_eq!(Some(Key::Down), gamepad_key(GAMEPAD_DPAD_DOWN));
         assert_eq!(Some(Key::Left), gamepad_key(GAMEPAD_DPAD_LEFT));
@@ -405,15 +420,18 @@ mod tests {
         assert_eq!(Some(Key::Right), gamepad_key(GAMEPAD_LEFT_THUMBSTICK_RIGHT));
         assert_eq!(Some(Key::Enter), gamepad_key(GAMEPAD_A));
         assert_eq!(Some(Key::Escape), gamepad_key(GAMEPAD_B));
-        // LB and RB wait for the shoulder keys of the framework (upstream
-        // #1468); applications still get them through `key_input`.
-        assert_eq!(None, gamepad_key(GAMEPAD_LEFT_SHOULDER));
-        assert_eq!(None, gamepad_key(GAMEPAD_RIGHT_SHOULDER));
-        // The View button closes the application; the others are not mapped.
+        // X, Y, LB, RB and Menu as the browser backend maps them (`gamepad.ts`).
+        assert_eq!(Some(Key::Space), gamepad_key(GAMEPAD_X));
+        assert_eq!(Some(Key::Apps), gamepad_key(GAMEPAD_Y));
+        assert_eq!(Some(Key::PageUp), gamepad_key(GAMEPAD_LEFT_SHOULDER));
+        assert_eq!(Some(Key::PageDown), gamepad_key(GAMEPAD_RIGHT_SHOULDER));
+        assert_eq!(Some(Key::MediaPlayPause), gamepad_key(GAMEPAD_MENU));
+        // The View button closes the application; the triggers (201, 202) and
+        // the right stick (215..=218) are not mapped, as in the browser.
         assert_eq!(None, gamepad_key(GAMEPAD_VIEW));
-        assert_eq!(None, gamepad_key(GAMEPAD_MENU));
-        assert_eq!(None, gamepad_key(GAMEPAD_X));
-        assert_eq!(None, gamepad_key(GAMEPAD_Y));
+        for virtual_key in [201, 202, 215, 216, 217, 218] {
+            assert_eq!(None, gamepad_key(virtual_key));
+        }
         assert_eq!(None, gamepad_key(0x41));
     }
 
@@ -456,17 +474,24 @@ mod tests {
             resolve_key_event(GAMEPAD_B, 0, false, false)
         );
         assert_eq!(
-            KeyAction::Ignore,
+            KeyAction::Framework {
+                key: Key::Space,
+                physical_key: PhysicalKey::None,
+                device_type: KeyDeviceType::Gamepad,
+            },
             resolve_key_event(GAMEPAD_X, 0, false, false)
         );
+        // A held RB repeats (PageDown), as a held direction does.
         assert_eq!(
-            KeyAction::Ignore,
-            resolve_key_event(GAMEPAD_Y, 0, false, false)
+            KeyAction::Framework {
+                key: Key::PageDown,
+                physical_key: PhysicalKey::None,
+                device_type: KeyDeviceType::Gamepad,
+            },
+            resolve_key_event(GAMEPAD_RIGHT_SHOULDER, 0, false, true)
         );
-        assert_eq!(
-            KeyAction::Ignore,
-            resolve_key_event(GAMEPAD_MENU, 0, false, false)
-        );
+        // The left trigger (201) is not mapped.
+        assert_eq!(KeyAction::Ignore, resolve_key_event(201, 0, false, false));
         assert_eq!(KeyAction::Ignore, resolve_key_event(0, 0, false, false));
 
         match resolve_key_event(0x0D, 0x1C, false, false) {

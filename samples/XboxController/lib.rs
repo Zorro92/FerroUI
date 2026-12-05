@@ -275,10 +275,18 @@ impl ControllerState {
         }
     }
 
-    /// Records a click on grid button `number` (A on the focused button, or Enter).
+    /// Records a click on grid button `number` (A or X on the focused button, or Enter). X sends
+    /// Space, which clicks on its key-up while X is still marked down: the framework has the
+    /// key before [`on_key`](Self::on_key).
     pub fn record_button_click(&self, number: usize) {
         self.click_in_event.set_if_changed(true);
-        self.last_input.set(Some(format!("A → button {number}")));
+        let key = if self.x.get_untracked() && !self.a.get_untracked() {
+            "X"
+        } else {
+            "A"
+        };
+        self.last_input
+            .set(Some(format!("{key} → button {number}")));
     }
 
     /// A key event of the window, after the framework has had it: `repeat` is a key-down of the
@@ -1000,6 +1008,37 @@ mod tests {
         );
     }
 
+    /// The clock of the theme's transitions: it never pulses, so a transition the pressed state
+    /// of a button starts (X sends Space) stays at its start.
+    #[derive(Default)]
+    struct IdleClock {
+        ticks: ferroui_base::reactive::LightweightSubject<ferroui_base::animation::SignedDuration>,
+        state: std::cell::Cell<ferroui_base::animation::PlayState>,
+    }
+
+    impl ferroui_base::reactive::IObservable<ferroui_base::animation::SignedDuration> for IdleClock {
+        fn subscribe(
+            &self,
+            observer: std::rc::Rc<
+                dyn ferroui_base::reactive::IObserver<ferroui_base::animation::SignedDuration>,
+            >,
+        ) -> std::rc::Rc<dyn ferroui_base::reactive::IDisposable> {
+            self.ticks.subscribe(observer)
+        }
+    }
+
+    impl ferroui_base::animation::IClock for IdleClock {
+        fn play_state(&self) -> ferroui_base::animation::PlayState {
+            self.state.get()
+        }
+
+        fn set_play_state(&self, value: ferroui_base::animation::PlayState) {
+            self.state.set(value);
+        }
+    }
+
+    impl ferroui_base::animation::IGlobalClock for IdleClock {}
+
     /// The view mounted in a top-level over a mock window, under the WinUI theme in its dark
     /// variant (the application's), with the host's own key mapping.
     struct Mounted {
@@ -1035,7 +1074,8 @@ mod tests {
                     .with_text_shaper_impl(Rc::new(
                         ferroui_base::media::text_formatting::testing::TestTextShaperImpl::new(),
                     ))
-                    .with_theme(|| ferroui_themes_winui::WinUITheme::new().as_style()),
+                    .with_theme(|| ferroui_themes_winui::WinUITheme::new().as_style())
+                    .with_global_clock(Rc::new(IdleClock::default())),
             );
 
             // As the host's lifetime makes its root (uwp_platform.rs, `ensure_top_level`).
@@ -1212,15 +1252,23 @@ mod tests {
             view.status()
         );
 
-        // X has no action in the framework: only the diagram and the line.
+        // X sends Space, as in the browser: the focused button is clicked on the key-up.
         view.key(virtual_keys::GAMEPAD_X, true, false);
         assert!(view.state.x.get_untracked());
         assert_eq!(
             Some("Last input: X · Memory: … MiB · Reading rate: 0 Hz · Gamepads: 0".to_owned()),
             view.status()
         );
+        assert!(find::<Button>(&view.root, "Button8").is_focused());
         view.key(virtual_keys::GAMEPAD_X, false, true);
         assert!(!view.state.x.get_untracked());
+        assert_eq!(
+            Some(
+                "Last input: X → button 8 · Memory: … MiB · Reading rate: 0 Hz · Gamepads: 0"
+                    .to_owned()
+            ),
+            view.status()
+        );
     }
 
     #[test]
