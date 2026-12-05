@@ -378,3 +378,82 @@ host. Only B22 and B24 depend on the Xbox host.
   and drop) were only walked with the D-pad.
 - Window state changes and other settings that would alter the console session were not
   applied.
+
+## Keyboard reproduction
+
+- Date: 2026-12-04. No console: each bug was replayed headlessly on Linux, once with the keys the
+  Xbox host makes of the controller and once with keyboard keys.
+- Harness: `samples/ControlCatalog/tests/keyboard_repro.rs` mounts the catalog's real `MainView`
+  (the `App` of `App.xaml`, dark theme) in a 1920x1080 DIP window with the host's 48 DIP margin,
+  frame cache size 0, popups in the overlay layer (no popup windows, as on the host) and the Home
+  pane item focused at start. Positions match the console's except for a vertical offset of the
+  title bar (the ColorPicker drop-downs are at the same x, 48 DIPs higher).
+- Gamepad press: the framework key that `ferroui_uwp::resolve_key_event` makes of the gamepad
+  virtual key (D-pad as `Up`/`Down`/`Left`/`Right`, A as `Enter`, B as `Escape`), with
+  `KeyDeviceType::Gamepad` and no physical key; an unhandled B runs a copy of the host's gallery
+  back (`go_back` in `samples/ControlCatalog.Xbox/host.rs`).
+- Keyboard press: the same keys with their physical key and `KeyDeviceType::Keyboard`, plus Tab,
+  Shift+Tab, Ctrl+Tab and Alt+Down. The Xbox host has no back key for the keyboard (its gallery
+  back listens to `GamepadB` only): Escape is only what the focused control does with it.
+- Tests: `samples/ControlCatalog/tests/keyboard_repro_bugs.rs`, and
+  `samples/XboxController/tests/keyboard_repro.rs` for B24. Each test asserts the correct
+  behaviour; those that show a bug today carry `#[ignore = "Bxx: ..."]`, fail with
+  `cargo nextest run -p control-catalog --lib --run-ignored only keyboard_repro_bugs` (41 of 41
+  fail, each for its stated reason) and pass once fixed. The others pass (13 of 13).
+
+Classes: **keyboard too** (the same bug, or the same failure in another form, with the keyboard);
+**keyboard differs** (the keyboard works, or fails differently); **gamepad only**;
+**input-independent**; **not testable headless**.
+
+| Bug | Gamepad headless | Keyboard result | Keys used | Note | Tests |
+|---|---|---|---|---|---|
+| B01 | yes | keyboard differs (works) | arrows, Tab x4, Shift+Tab x4, Escape | Gamepad Left goes to the pane (`Navigation & Pages`) with the dialog open. Every keyboard key stays in the dialog; Escape closes it. | `b01_gamepad_dialog_keeps_focus`, `b01_keyboard_dialog_keeps_focus` |
+| B02 | yes | keyboard differs | Tab, Shift+Tab, Escape, Ctrl+Tab | Tab indents, Shift+Tab outdents, Escape is swallowed; only Ctrl+Tab leaves the editor. | `b02_gamepad_editor_can_be_left`, `b02_keyboard_editor_can_be_left` |
+| B03 | yes | keyboard too (other form) | Tab | The arrows moving the day is right for a keyboard, but every day button is a tab stop: Tab needs 42 presses to leave the calendar. | `b03_gamepad_right_leaves_the_calendar`, `b03_keyboard_tab_leaves_the_calendar` |
+| B04 | yes | keyboard differs | Up/Down, Tab, Shift+Tab | The arrows cycle through the toolbar as the D-pad does; Tab and Shift+Tab leave it. | `b04_gamepad_up_down_leave_the_toolbar`, `b04_keyboard_up_down_leave_the_toolbar`, `b04_keyboard_tab_leaves_the_toolbar` |
+| B05 | yes | keyboard too | Tab, Shift+Tab, Ctrl+Tab, Escape (x20 each) | Nothing leaves the RichEditBox. | `b05_gamepad_editor_can_be_left`, `b05_keyboard_editor_can_be_left` |
+| B06 | yes | keyboard too | Down | Down from the second card goes to the title bar's `TogglePaneButton` with both inputs (the card grid enables XY navigation for the keyboard). | `b06_gamepad_down_reaches_the_card_below`, `b06_keyboard_down_reaches_the_card_below` |
+| B07 | yes | keyboard differs (works) | Down | Gamepad Down goes to the pane item `ToggleSwitch`; keyboard Down stays in the page (no XY navigation for the keyboard there). | `b07_gamepad_down_stays_in_the_page`, `b07_keyboard_down_stays_in_the_page` |
+| B08 | yes | keyboard too | Right, Tab | Right does not move with either input; Tab goes to the next pane item (`Layout`), so the page is reached only after the whole pane. | `b08_gamepad_right_enters_the_page`, `b08_keyboard_right_enters_the_page`, `b08_keyboard_tab_enters_the_page` |
+| B09 | yes | keyboard differs (works) | Down x7 | Gamepad Down past the last item goes to the pane with the menu open; keyboard Down stays in the menu. | `b09_gamepad_focus_stays_in_the_menu`, `b09_keyboard_focus_stays_in_the_menu` |
+| B10 | yes | keyboard too | Enter | No focused element after the card opens its sample, with either input. B/Escape not reached. | `b10_gamepad_sample_gets_and_returns_focus`, `b10_keyboard_sample_gets_and_returns_focus` |
+| B11 | yes | keyboard too | Enter on the Back button; Escape | Going back (B, or Enter on the title bar's Back button) leaves no focused element. Escape on a keyboard does not go back at all. | `b11_gamepad_back_keeps_a_focused_element`, `b11_keyboard_back_keeps_a_focused_element`, `b11_keyboard_escape_does_not_go_back` |
+| B12 | yes | keyboard too | Down | The next ListBox item is focused without `:focus-visible` with both inputs. | `b12_gamepad_list_item_shows_focus`, `b12_keyboard_list_item_shows_focus` |
+| B13 | yes | keyboard differs (works) | Tab | The arrows stepping the value is right for a keyboard, and Tab leaves both the NumberBox and the RatingControl; the gamepad has no way out but Left. | `b13_gamepad_down_leaves_the_number_box`, `b13_gamepad_down_leaves_the_rating_control`, `b13_keyboard_tab_leaves_the_number_box`, `b13_keyboard_tab_leaves_the_rating_control` |
+| B14 | yes | keyboard too | Alt+Down, Down x2, Enter; Enter, Escape | Combo box and dialog: focus without `:focus-visible` after close (and on the dialog's first button) with both inputs. | `b14_gamepad_combo_box_focus_visible_after_close`, `b14_keyboard_combo_box_focus_visible_after_close`, `b14_gamepad_dialog_focus_visible`, `b14_keyboard_dialog_focus_visible` |
+| B15 | no | input-independent | none | Headlessly the Slider and NumericUpDown pages show no validation message at load, so the test passes without reproducing it. | `b15_validation_messages_have_no_type_name` |
+| B16 | yes | keyboard too | Enter | The flyout opens (`pop=true`) but the focus stays on `PART_FlyoutButton`. | `b16_gamepad_date_picker_flyout_takes_focus`, `b16_keyboard_date_picker_flyout_takes_focus` |
+| B17 | yes | keyboard differs (works) | Alt+Down | A (Enter) in the date text box opens nothing; Alt+Down opens the calendar, which the controller cannot send. Title typo: B23. | `b17_gamepad_a_opens_the_calendar`, `b17_keyboard_alt_down_opens_the_calendar` |
+| B18 | yes (line break) | gamepad only | none | A arrives as Enter and types a line break; a keyboard types text. The on-screen keyboard part is not testable headless. | `b18_gamepad_a_does_not_type_into_a_text_box` |
+| B19 | yes | keyboard differs (works) | Alt+Down, Down x(items+2) | Gamepad Down moves to the next combo box with the drop-down open; keyboard Down stays in the drop-down. | `b19_gamepad_drop_down_keeps_focus`, `b19_keyboard_drop_down_keeps_focus` |
+| B20 | yes (other target) | keyboard too (other form) | Left, Shift+Tab | Gamepad Left goes to the pane's search box headlessly (the console: the whole section). Keyboard Left does not reach the pane; Shift+Tab goes to the last pane item (`Settings`), not the selected one. | `b20_gamepad_left_focuses_the_selected_item`, `b20_keyboard_left_focuses_the_selected_item`, `b20_keyboard_shift_tab_focuses_the_selected_item` |
+| B21 | not tested | not testable headless | none | Memory growth depends on the real renderer's caches and the console's allocator. | none |
+| B22 | not tested | not testable headless | none | Form factor comes from the Xbox host. | none |
+| B23 | yes | input-independent | none | ComboBox has no title (Flex Panel and Composition overview are checked after it), CalendarDatePicker's reads `CalenderDatePicker`. | `b23_pages_have_their_title` |
+| B24 | yes (host code) | gamepad only | Enter, Space repeats | The host drops every repeat of `GamepadA`; keyboard Enter and Space repeats reach the framework. | `b24_gamepad_a_repeats_reach_the_framework`, `b24_keyboard_repeats_reach_the_framework` |
+| B25 | yes | keyboard too | Shift+Tab, Tab | Gamepad Right from the pane and keyboard Shift+Tab from the first control both focus the whole `ScrollViewerPage` (923x935). Tab forward does not land on it. Scrolling the demo was not checked headlessly. | `b25_gamepad_right_from_the_pane`, `b25_keyboard_shift_tab_through_the_page`, `b25_keyboard_tab_through_the_page` |
+| B26 | yes | input-independent | none | The currency examples read `¤0.00` headlessly too. | `b26_numeric_up_down_has_no_generic_currency_sign` |
+| B27 | yes (ring kept) | keyboard differs | Down, Tab x3 | Down keeps the focus on the tab with both inputs (headlessly the ring stays); Tab enters the content, which the controller cannot send. | `b27_gamepad_down_enters_the_tab_content`, `b27_keyboard_down_enters_the_tab_content`, `b27_keyboard_tab_enters_the_tab_content` |
+
+What the pattern says:
+
+- **Keyboard too (B03, B05, B06, B08, B10, B11, B12, B14, B16, B20, B25):** these are in shared
+  focus code or controls, not in the gamepad routing: focus lost after navigation (B10, B11),
+  focus given without a navigation method so no focus visual (B12, B14: `ContentDialog` and
+  `ComboBox` call `focus()` when they open and close), a flyout that never takes the focus
+  (B16: `DatePicker` opens its popup without focusing the presenter), tab stops that are too many
+  or too big (B03 every day button, B25 the page itself, B08 every pane item), and an editor that
+  swallows every exit key (B05). Fixing them fixes both inputs.
+- **Keyboard differs (B01, B07, B09, B19):** the gamepad escapes a dialog, a menu, a drop-down or
+  the page because XY navigation is on for `Gamepad` and `Remote` only
+  (`XYFocus::navigation_modes_property` default) and its search root is the whole window
+  (`XYFocusHelpers::find_xy_search_root`): a modal dialog or an open popup does not bound it, while
+  Tab honours their cycle. The keyboard's arrows do no XY navigation there, so it stays inside.
+  The fix for the CommandBar overflow (#1661) handled the arrows in that one popup; the general fix
+  is to make dialogs and open popups XY search roots.
+- **Keyboard differs because the keyboard has more keys (B02, B04, B13, B17, B27):** the control
+  takes the arrows (or Enter) by design, and the keyboard leaves or opens with Tab, Ctrl+Tab or
+  Alt+Down. The controller has no such key: these need a gamepad engagement model (B as the way
+  out, A to open) rather than a focus fix.
+- **Gamepad only (B18, B24):** the host maps A to Enter (it types a line break) and drops A's
+  repeats; text entry needs the on-screen keyboard.

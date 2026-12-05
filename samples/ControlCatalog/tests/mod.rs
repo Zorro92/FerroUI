@@ -35,6 +35,8 @@ mod frame_benchmark;
 mod hot_reload;
 mod interaction_controls;
 mod interaction_tour;
+mod keyboard_repro;
+mod keyboard_repro_bugs;
 mod items_repeater_page;
 mod media3d_pages;
 mod rich_edit_box_page;
