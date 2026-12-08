@@ -17,7 +17,7 @@ debug-server = ["ferroui-uwp/debug-server", "dep:serde_json"]
 
 [target.'cfg(windows)'.dependencies]
 serde_json = { workspace = true, optional = true }
-control-catalog = { path = "../ControlCatalog" }
+control-catalog = { path = "../ControlCatalog", default-features = false }
 ferroui-base.workspace = true
 ferroui-controls.workspace = true
 ferroui-fonts-inter.workspace = true

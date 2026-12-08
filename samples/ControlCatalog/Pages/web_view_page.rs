@@ -3,10 +3,15 @@
 
 use crate::markup::{content_page_class, xaml_class};
 use ferroui_base::{ferro_class_info, instantiate, Ref};
-use ferroui_controls::{ContentPage, TextBlock};
+use ferroui_controls::ContentPage;
+#[cfg(feature = "webview")]
+use ferroui_controls::TextBlock;
+#[cfg(feature = "webview")]
 use ferroui_controls_webview::{CoreWebView2InitializedEventArgs, WebMessageReceivedEventArgs, WebView2};
+#[cfg(feature = "webview")]
 use std::rc::Rc;
 
+#[cfg(feature = "webview")]
 const DOCUMENT: &str = "<!doctype html><html><head><title>FerroUI web view</title></head>\
 <body style=\"font-family:sans-serif\"><h3>A document given as text</h3>\
 <button id=\"send\">Send a message to the application</button><p id=\"reply\"></p><script>\
@@ -31,7 +36,13 @@ impl WebViewPage {
     pub fn new() -> Ref<Self> {
         let this = instantiate(Self::construct());
         this.initialize_component();
+        #[cfg(feature = "webview")]
+        Self::configure_webview(&this);
+        this
+    }
 
+    #[cfg(feature = "webview")]
+    fn configure_webview(this: &Ref<Self>) {
         let status = this.get_control::<TextBlock>("Status");
         let view = this.get_control::<WebView2>("View");
 
@@ -56,7 +67,5 @@ impl WebViewPage {
             }
         }));
         view.navigate_to_string(DOCUMENT);
-
-        this
     }
 }

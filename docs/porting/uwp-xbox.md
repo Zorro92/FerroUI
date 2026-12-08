@@ -2,6 +2,8 @@
 
 The design of `ferroui-uwp` (`src/Windows/FerroUI.Uwp`), a host that runs the framework as a UWP application on `CoreWindow`, without XAML, and of its sample `samples/XboxController`: a pure Rust application that draws a FerroUI view on an Xbox Series X|S in Developer Mode, built and packaged on GitHub Actions (`.github/workflows/xbox-uwp.yml`). Milestone 1 (activation, drawing and lifecycle) is verified on the console; milestone 2 adds controller input, XY focus navigation and live controller diagram updates (section 3.6).
 
+The Xbox port includes upstream FerroUI main through commit `17860077f`.
+
 The [Xbox ANGLE probe](uwp-xbox-angle-probe.md) measures presentation, D3D11 texture imports, uploads, and memory on the same host.
 
 Marks used below: **[V]** verified here (read in the sources named, compiled for `x86_64-pc-windows-msvc` with `cargo check`, or run in the tests on Linux), **[CI]** established by the workflow, **[Console]** to be established on the console, which nothing in this repository runs.
@@ -324,6 +326,9 @@ the catalog symbols as `control-catalog-xbox-pdb`.
   clipboard get no service. Camera, CameraCaptureUI, Video, MediaPlayerElement,
   MediaPlayerPresenter and MediaTransportControls are hidden pending UWP media
   providers. QR codes can decode their bundled image. Live scanning is unavailable.
+- The WebView2 page shows “WebView is not available on Xbox yet”. The Xbox
+  build omits the desktop WebView2 backend. Xbox support would require the
+  WinRT composition API.
 - Text boxes and search remain available. The host has no integration with
   the Xbox on-screen keyboard or IME. The standalone FerroBoard demo does
   not supply system text entry for the rest of the catalog. Demos that depend
