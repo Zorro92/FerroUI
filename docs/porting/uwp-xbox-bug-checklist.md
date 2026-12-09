@@ -49,3 +49,26 @@ screenshots are in that report; this page only says what to try and what the hea
 Seen on the console during the hunt (2026-12-04): every bug above, but only with injected controller
 input through the debug server, not with a physical controller. The upstream fixes for #1660 and #1661
 held there too. Nothing has been tried with a keyboard on the console yet.
+
+## Console results, session 1 (2026-12-09)
+
+A physical controller and a USB keyboard on the Xbox Series X, ControlCatalog built from upstream main
+`17860077f` plus the Xbox port. Paused before B17.
+
+| Bug | Controller | Keyboard |
+|---|---|---|
+| B06 | Worse than found: Up and Down from cards in any row of Home jump to the Back button next to the pane toggle; moving down through the cards barely works | Up/Down jump to the Back button; Left/Right do nothing on the cards |
+| B10, B11 | Confirmed: nothing focused after opening a card or going back | Confirmed |
+| B08 | Right on a pane group expands it (fine). Right from Home goes to the search box, not the content. Down from search goes to the content | Right from Home does nothing; Down from search does nothing |
+| B20 | Not reproduced: Left from the content reaches the pane | Left/Right do nothing in the content; Shift+Tab moves once, then to unrelated places |
+| B07 | Confirmed: Down leaves the page | Down does not move |
+| B12 | ListBox: the selection highlight moves correctly. GridView: Up/Down leave a stale highlight on the item left behind (new) | GridView: Up/Down do nothing, Left/Right work |
+| B13 | Up/Down change the value (expected). Right does not leave the NumberBox; only Left, repeated, reaches the pane | Only Shift+Tab leaves; Tab does not |
+| B19 | Confirmed: focus leaves the open drop-down | Stays in the drop-down |
+| B23 | Confirmed: no page title on ComboBox | n/a |
+| B14 | Confirmed after a drop-down and after a dialog closes: no focus visual | ComboBox stays focused (arrows change the selection) but shows no focus visual |
+| B01 | Confirmed: every direction leaves the open dialog | Arrows do nothing; Tab/Shift+Tab cycle inside the dialog |
+| B09 | Worse than found: focus wanders over the page and opens other menus | Stays in the open menu, but cannot move to the neighbouring menus |
+| B16 | Confirmed: the flyout opens, focus stays on the picker button | Arrows change nothing |
+
+Not yet tried: B02-B05, B15, B17, B18, B21, B22, B24-B27, and the new X/Y/LB/RB mapping.
