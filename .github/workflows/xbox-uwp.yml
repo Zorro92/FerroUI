@@ -44,6 +44,9 @@ jobs:
       # executable, and every C and C++ part (mozangle, HarfBuzz, Skia) is compiled with /MT to
       # match. The flags name the target, so the build scripts (built for the host) keep theirs.
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      # The published PDFium archive for Windows is built with the dynamic C runtime (/MD), which
+      # does not link with the static one: the Xbox build has no PDFium, and the PDF page says so.
+      FERROUI_PDFIUM_DOWNLOAD: "0"
       # As in the Windows job of ci.yml: the MSVC standard library of the image refuses the libclang
       # bindgen of the ANGLE binding runs on; the bindings are declarations only.
       BINDGEN_EXTRA_CLANG_ARGS: -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
