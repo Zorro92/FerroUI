@@ -72,3 +72,13 @@ A physical controller and a USB keyboard on the Xbox Series X, ControlCatalog bu
 | B16 | Confirmed: the flyout opens, focus stays on the picker button | Arrows change nothing |
 
 Not yet tried: B02-B05, B15, B17, B18, B21, B22, B24-B27, and the new X/Y/LB/RB mapping.
+
+## Upstream merge through 33b085308 (2026-12-18)
+
+The headless reproduction after merging upstream main through `33b085308`: 3 of the 41 ignored tests in
+`keyboard_repro_bugs.rs` now pass, all from upstream PR #2156 (gamepad XY focus stays inside open
+dialogs, menus and drop-downs, #2037). The other 38 still fail, B14 included.
+
+- B01: `b01_gamepad_dialog_keeps_focus`
+- B09: `b09_gamepad_focus_stays_in_the_menu`
+- B19: `b19_gamepad_drop_down_keeps_focus`

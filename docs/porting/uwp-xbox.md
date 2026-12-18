@@ -2,7 +2,7 @@
 
 The design of `ferroui-uwp` (`src/Windows/FerroUI.Uwp`), a host that runs the framework as a UWP application on `CoreWindow`, without XAML, and of its sample `samples/XboxController`: a pure Rust application that draws a FerroUI view on an Xbox Series X|S in Developer Mode, built and packaged on GitHub Actions (`.github/workflows/xbox-uwp.yml`). Milestone 1 (activation, drawing and lifecycle) is verified on the console; milestone 2 adds controller input, XY focus navigation and live controller diagram updates (section 3.6).
 
-The Xbox port includes upstream FerroUI main through commit `17860077f`.
+The Xbox port includes upstream FerroUI main through commit `33b085308`.
 
 The [Xbox ANGLE probe](uwp-xbox-angle-probe.md) measures presentation, D3D11 texture imports, uploads, and memory on the same host.
 
