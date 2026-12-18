@@ -38,8 +38,8 @@ pub struct ProGpuContext {
     metal: Option<Rc<dyn ferroui_metal::IMetalDevice>>,
     external_objects: Option<Rc<dyn IExternalObjectsRenderInterfaceContextFeature>>,
     handle_wrap: Option<Rc<dyn IExternalObjectsHandleWrapRenderInterfaceContextFeature>>,
-    /// What the surfaces of windows are made with on Linux/Windows, opened at the first window.
-    #[cfg(any(target_os = "linux", windows))]
+    /// What the surfaces of windows are made with on Linux/Windows/Android, opened at the first window.
+    #[cfg(any(target_os = "linux", windows, target_os = "android"))]
     window_display: std::cell::OnceCell<Option<Rc<crate::window_surface::WindowDisplay>>>,
     disposed: Cell<bool>,
 }
@@ -174,7 +174,7 @@ impl ProGpuContext {
             metal,
             external_objects,
             handle_wrap,
-            #[cfg(any(target_os = "linux", windows))]
+            #[cfg(any(target_os = "linux", windows, target_os = "android"))]
             window_display: std::cell::OnceCell::new(),
             disposed: Cell::new(false),
         }
@@ -219,14 +219,16 @@ impl IPlatformRenderInterfaceContext for ProGpuContext {
 
     fn poll_pending_gpu_work(&self) -> bool {
         crate::shared_frame::release_retired();
-        self.gpu.as_ref().is_some_and(|gpu| gpu.device().poll_frame_reads())
+        self.gpu
+            .as_ref()
+            .is_some_and(|gpu| gpu.device().poll_frame_reads() || gpu.poll_pending_reclaim())
     }
     fn create_render_target(&self, surfaces: &[Arc<dyn IPlatformRenderSurface>]) -> Rc<dyn IRenderTarget> {
         let Some(gpu) = self.gpu.as_ref().filter(|_| !self.disposed.get()) else {
             return Rc::new(UnavailableRenderTarget);
         };
 
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         if let Some(metal) = &self.metal {
             if let Some(surface) = surfaces.iter().find_map(|surface| ferroui_metal::try_get_metal_surface(&**surface)) {
                 let target = surface.create_metal_render_target(metal.clone());
@@ -249,8 +251,8 @@ impl IPlatformRenderInterfaceContext for ProGpuContext {
             return Rc::new(crate::targets::BrowserWebGpuRenderTarget::new(gpu.clone(), surface));
         }
 
-        // The native handle of a window comes before its framebuffer on Linux/Windows.
-        #[cfg(any(target_os = "linux", windows))]
+        // The native handle of a window comes before its framebuffer on Linux/Windows/Android.
+        #[cfg(any(target_os = "linux", windows, target_os = "android"))]
         if crate::window_surface::has_window(surfaces) {
             let display = self.window_display.get_or_init(crate::window_surface::WindowDisplay::open);
             if let Some(target) = display
@@ -270,11 +272,21 @@ impl IPlatformRenderInterfaceContext for ProGpuContext {
     }
 
     fn create_offscreen_render_target(&self, pixel_size: PixelSize, scaling: Vector, _enable_text_antialiasing: bool) -> Rc<dyn IDrawingContextLayerImpl> {
-        Rc::new(ProGpuLayer::new(self.gpu.clone(), pixel_size, Vector::new(96.0 * scaling.x, 96.0 * scaling.y)))
+        let target_scaling = (scaling.x.is_finite()
+            && scaling.x > 0.0
+            && (scaling.x - scaling.y).abs() <= 1e-6 * scaling.x)
+            .then(|| Rc::new(std::cell::Cell::new(scaling.x)));
+        Rc::new(ProGpuLayer::new_with_scaling(
+            self.gpu.clone(),
+            pixel_size,
+            Vector::new(96.0 * scaling.x, 96.0 * scaling.y),
+            target_scaling,
+        ))
     }
 
     fn is_lost(&self) -> bool {
         self.graphics.as_ref().is_some_and(|graphics| graphics.is_lost())
+            || self.gpu.as_ref().is_some_and(|gpu| gpu.device().is_lost())
     }
 
     fn max_offscreen_render_target_pixel_size(&self) -> Option<PixelSize> {
@@ -285,7 +297,16 @@ impl IPlatformRenderInterfaceContext for ProGpuContext {
         self.gpu.is_some() && !self.disposed.get() && surfaces.iter().any(|surface| surface.is_ready())
     }
 
+    fn trim_memory(&self, level: ferroui_base::platform::MemoryTrimLevel) {
+        if let Some(gpu) = self.gpu.as_ref() {
+            gpu.trim_memory(level);
+        }
+    }
+
     fn dispose(&self) {
         self.disposed.set(true);
+        if let Some(gpu) = self.gpu.as_ref() {
+            gpu.trim_memory(ferroui_base::platform::MemoryTrimLevel::Critical);
+        }
     }
 }

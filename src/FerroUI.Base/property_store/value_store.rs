@@ -862,6 +862,18 @@ impl ValueStore {
         self.get_stored_base_value::<T::Storage>(property).map(|v| unsafe { T::from_storage_trusted(v) })
     }
 
+    pub(crate) fn unanimated_value<T: StyledValue>(
+        &self, owner: &FerroObject, property: &'static StyledProperty<T>,
+    ) -> T {
+        self.get_base_value(property).unwrap_or_else(|| {
+            if property.inherits() {
+                self.inherited_or_default(owner, property)
+            } else {
+                property.get_default_value_for(owner)
+            }
+        })
+    }
+
     fn get_stored_base_value<S: StyledValue>(&self, property: &FerroProperty) -> Option<S> {
         let effective = self.get_effective_value(property)?;
         cast_effective_value::<S>(&*effective).try_get_base_value()
@@ -968,6 +980,7 @@ impl ValueStore {
         }
         crate::perf_count!(InheritanceAncestorChanges);
         inheritance_generation::advance();
+        self.inherited_lookups.borrow_mut().clear();
 
         // A list of the pool. The pool is not there any more while the
         // thread is torn down: a new list serves then.
@@ -1011,9 +1024,9 @@ impl ValueStore {
         self.on_inheritance_ancestor_changed(owner, new_ancestor.as_ref());
 
         // Raise PropertyChanged events where necessary on this object and
-        // inheritance children. Each pair leaves the list as its turn comes,
-        // in the order it was added, and the pairs after it stay in the list
-        // until theirs.
+        // inheritance children. The pairs whose values differ stay in the
+        // list, in the order they were added, and are raised property by
+        // property (`inherited_values_changed`).
         //
         // Deviation (DEVIATIONS.md, Property system): the dictionary of the
         // original is sorted by property ID, so it raises the properties in
@@ -1021,8 +1034,7 @@ impl ValueStore {
         // found (the nearest old ancestor first, each store by property ID,
         // then the properties only the new ancestors hold). The two orders
         // are the same when all the values come from one store.
-        let mut differing: Vec<OldNewValue> = Vec::new();
-        for v in values.drain(..) {
+        values.retain(|v| {
             crate::perf_count!(InheritedValuesCompared);
             let same = match (&v.old, &v.new) {
                 (Some(a), Some(b)) => std::ptr::addr_eq(Rc::as_ptr(a), Rc::as_ptr(b)),
@@ -1030,12 +1042,13 @@ impl ValueStore {
             };
             if !same {
                 crate::perf_count!(InheritedValuesDiffering);
-                differing.push(v);
             }
+            !same
+        });
+        if !values.is_empty() {
+            self.inherited_values_changed(owner, &values);
         }
-        if !differing.is_empty() {
-            self.inherited_values_changed(owner, &differing);
-        }
+        values.clear();
 
         // Give the list, now empty, back to the pool.
         let _ = OLD_NEW_VALUES_POOL.try_with(|pool| {
@@ -1097,6 +1110,7 @@ impl ValueStore {
         });
         if !is_self {
             self.inheritance_ancestor.set(ancestor.map(Ref::downgrade));
+            self.inherited_lookups.borrow_mut().clear();
             if self.inherited_value_count.get() > 0 {
                 return;
             }
@@ -1173,6 +1187,7 @@ impl ValueStore {
             let mut frames = self.frames.borrow_mut();
             if let Some(index) = frames.iter().position(|f| frame_ptr_eq(f, frame)) {
                 frames.remove(index);
+                self.frame_generation.set(self.frame_generation.get().wrapping_add(1));
             }
         }
         if let Some(existing) = self.get_effective_value(property) {
@@ -1366,79 +1381,86 @@ impl ValueStore {
         true
     }
 
+    /// Raises the changes of the inherited `values` that differ after a change of the
+    /// inheritance parent, property by property: the change of one property on the object and
+    /// on its inheritance children comes before the change of the next property on any of them
+    /// (upstream: `SetInheritanceParent` calls `InheritedValueChanged` once for each property,
+    /// and each call walks the subtree).
+    ///
+    /// Raising is all that walk does where no property notifies its change. One walk for all
+    /// the properties first looks for something that hears one of them
+    /// (`inherited_values_heard`); where nothing does, the changes have nobody to reach and that
+    /// walk was the only one. Where something does, or a property notifies its change, the walks
+    /// of the properties follow one by one in the upstream order: a handler of a change may
+    /// change the tree or the values the later walks go through.
     fn inherited_values_changed(&self, owner: &FerroObject, values: &[OldNewValue]) {
-        if values.len() == 1 {
-            let v = &values[0];
-            self.inherited_value_changed(owner, v.property, v.old.as_deref(), v.new.as_deref());
+        if values.len() == 1 || values.len() > u64::BITS as usize {
+            for v in values {
+                self.inherited_value_changed(owner, v.property, v.old.as_deref(), v.new.as_deref());
+            }
             return;
         }
-        // Single DFS over the inheritance subtree for all changed inherited properties instead
-        // of walking the entire subtree once per property.
-        let mut active_mask = 0u64;
-        let use_mask = values.len() <= 64;
-        let mut filtered: Vec<OldNewValue> = Vec::new();
-        for (idx, v) in values.iter().enumerate() {
-            crate::perf_count!(InheritedValueWalkVisits);
-            if self.is_set(v.property) {
-                continue;
-            }
-            if use_mask {
-                active_mask |= 1u64 << idx;
+        // Compute in a single subtree walk which non-notifying inherited properties are actually
+        // heard by at least one reachable node, skipping whole-subtree walks for unheard properties.
+        let mut notify_mask = 0u64;
+        let mut probe_mask = 0u64;
+        for (i, v) in values.iter().enumerate() {
+            if v.property.notifying().is_some() {
+                notify_mask |= 1u64 << i;
             } else {
-                filtered.push(OldNewValue {
-                    property: v.property,
-                    old: v.old.clone(),
-                    new: v.new.clone(),
-                });
-            }
-            let notifying = v.property.notifying();
-            if let Some(notifying) = notifying {
-                notifying(owner, true);
-            }
-            if notifying.is_some() || owner.hears_inherited(v.property) {
-                let raiser = v.old.as_deref().or(v.new.as_deref()).expect("one of the values is set");
-                raiser.raise_inherited_value_changed(v.property, owner, v.old.as_deref(), v.new.as_deref());
+                probe_mask |= 1u64 << i;
             }
         }
-        if use_mask {
-            if active_mask != 0 {
-                if active_mask.count_ones() == values.len() as u32 {
-                    owner.for_each_inheritance_child(|child| {
-                        child.values().inherited_values_changed(child, values);
-                    });
-                } else {
-                    let sub: Vec<OldNewValue> = values
-                        .iter()
-                        .enumerate()
-                        .filter(|(idx, _)| (active_mask & (1u64 << idx)) != 0)
-                        .map(|(_, v)| OldNewValue {
-                            property: v.property,
-                            old: v.old.clone(),
-                            new: v.new.clone(),
-                        })
-                        .collect();
-                    owner.for_each_inheritance_child(|child| {
-                        child.values().inherited_values_changed(child, &sub);
-                    });
-                }
-                for (idx, v) in values.iter().enumerate() {
-                    if (active_mask & (1u64 << idx)) != 0 {
-                        if let Some(notifying) = v.property.notifying() {
-                            notifying(owner, false);
-                        }
-                    }
-                }
-            }
-        } else if !filtered.is_empty() {
-            owner.for_each_inheritance_child(|child| {
-                child.values().inherited_values_changed(child, &filtered);
-            });
-            for v in &filtered {
-                if let Some(notifying) = v.property.notifying() {
-                    notifying(owner, false);
-                }
+        let mut heard_mask = notify_mask;
+        if probe_mask != 0 {
+            let mut found = 0u64;
+            self.inherited_values_heard_mask(owner, values, probe_mask, &mut found);
+            heard_mask |= found;
+        }
+        if heard_mask == 0 {
+            return;
+        }
+        for (i, v) in values.iter().enumerate() {
+            if (heard_mask & (1u64 << i)) != 0 {
+                self.inherited_value_changed(owner, v.property, v.old.as_deref(), v.new.as_deref());
             }
         }
+    }
+
+    /// Walks the inheritance subtree once, setting a bit in `found` for every property in `active`
+    /// heard by a reachable descendant. Once a property is found (or locally set), its bit is
+    /// cleared from `active` so deeper nodes stop testing it; when `active == 0` the walk stops.
+    fn inherited_values_heard_mask(
+        &self,
+        owner: &FerroObject,
+        values: &[OldNewValue],
+        mut active: u64,
+        found: &mut u64,
+    ) {
+        let mut remaining = active & !*found;
+        while remaining != 0 {
+            let index = remaining.trailing_zeros() as usize;
+            let bit = 1u64 << index;
+            remaining &= remaining - 1;
+            crate::perf_count!(InheritedValueWalkVisits);
+            let property = values[index].property;
+            if self.is_set(property) {
+                active &= !bit;
+            } else if owner.hears_inherited(property) {
+                *found |= bit;
+                active &= !bit;
+            }
+        }
+        active &= !*found;
+        if active == 0 {
+            return;
+        }
+        owner.for_each_inheritance_child(|child| {
+            let sub_active = active & !*found;
+            if sub_active != 0 {
+                child.values().inherited_values_heard_mask(child, values, sub_active, found);
+            }
+        });
     }
 
     fn inherited_value_changed(
@@ -1655,8 +1677,12 @@ impl ValueStore {
                 let property = value.property();
                 value.finish_reevaluation(owner);
                 if value.can_remove() {
-                    self.remove_effective_value(owner, property);
-                    value.dispose_and_raise_unset(owner);
+                    if value.base_priority() == BindingPriority::Unset {
+                        self.remove_effective_value(owner, property);
+                        value.dispose_and_raise_unset(owner);
+                    } else {
+                        value.remove_animation(owner);
+                    }
                 }
                 value.unsubscribe_if_necessary();
             }

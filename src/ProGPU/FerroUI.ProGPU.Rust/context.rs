@@ -28,6 +28,8 @@ pub struct ProGpuContext {
     graphics: Option<Rc<dyn IPlatformGraphicsContext>>,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     metal: Option<Rc<dyn ferroui_metal::IMetalDevice>>,
+    #[cfg(any(target_os = "linux", windows, target_os = "android"))]
+    window_display: std::cell::OnceCell<Option<Rc<crate::window_surface::WindowDisplay>>>,
     disposed: Cell<bool>,
 }
 
@@ -80,6 +82,8 @@ impl ProGpuContext {
             graphics,
             #[cfg(any(target_os = "macos", target_os = "ios"))]
             metal,
+            #[cfg(any(target_os = "linux", windows, target_os = "android"))]
+            window_display: std::cell::OnceCell::new(),
             disposed: Cell::new(false),
         }
     }
@@ -116,16 +120,37 @@ impl IPlatformRenderInterfaceContext for ProGpuContext {
             }
         }
 
+        #[cfg(any(target_os = "linux", windows, target_os = "android"))]
+        if crate::window_surface::has_window(surfaces) {
+            let display = self
+                .window_display
+                .get_or_init(crate::window_surface::WindowDisplay::open);
+            if let Some(target) = display.as_ref().and_then(|display| {
+                crate::window_surface::WindowRenderTarget::try_new(gpu, display, surfaces)
+            }) {
+                return Rc::new(target);
+            }
+        }
+
         if let Some(surface) = surfaces.iter().find_map(|surface| surface.as_framebuffer_surface()) {
             return Rc::new(FramebufferRenderTarget::new(gpu.clone(), surface.create_framebuffer_render_target()));
         }
 
-        notes::note_once("no-surface", "the ProGPU.Rust backend draws to Metal surfaces and framebuffer surfaces");
+        notes::note_once("no-surface", "the ProGPU.Rust backend draws to Metal surfaces, window handles and framebuffer surfaces");
         Rc::new(UnavailableRenderTarget)
     }
 
     fn create_offscreen_render_target(&self, pixel_size: PixelSize, scaling: Vector, _enable_text_antialiasing: bool) -> Rc<dyn IDrawingContextLayerImpl> {
-        Rc::new(ProGpuLayer::new(self.gpu.clone(), pixel_size, Vector::new(96.0 * scaling.x, 96.0 * scaling.y)))
+        let target_scaling = (scaling.x.is_finite()
+            && scaling.x > 0.0
+            && (scaling.x - scaling.y).abs() <= 1e-6 * scaling.x)
+            .then(|| Rc::new(std::cell::Cell::new(scaling.x)));
+        Rc::new(ProGpuLayer::new_with_scaling(
+            self.gpu.clone(),
+            pixel_size,
+            Vector::new(96.0 * scaling.x, 96.0 * scaling.y),
+            target_scaling,
+        ))
     }
 
     fn is_lost(&self) -> bool {
@@ -140,7 +165,20 @@ impl IPlatformRenderInterfaceContext for ProGpuContext {
         self.gpu.is_some() && !self.disposed.get() && surfaces.iter().any(|surface| surface.is_ready())
     }
 
+    fn trim_memory(&self, level: ferroui_base::platform::MemoryTrimLevel) {
+        if let Some(gpu) = self.gpu.as_ref() {
+            gpu.trim_memory(level);
+        }
+    }
+
+    fn poll_pending_gpu_work(&self) -> bool {
+        self.gpu.as_ref().is_some_and(|gpu| gpu.poll_pending_reclaim())
+    }
+
     fn dispose(&self) {
         self.disposed.set(true);
+        if let Some(gpu) = self.gpu.as_ref() {
+            gpu.trim_memory(ferroui_base::platform::MemoryTrimLevel::Critical);
+        }
     }
 }

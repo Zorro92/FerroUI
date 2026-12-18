@@ -136,6 +136,29 @@ mod uikit {
         /// Uses the iOS platform with the application delegate whose
         /// activations the activatable lifetime of the application reports.
         fn use_ios_with_delegate(&self, app_delegate: Rc<dyn IFerroAppDelegate>) -> AppBuilder;
+
+        /// Registers UIKit's `UITextChecker` as the spell checker of the application once the
+        /// platform services are set up, so that a `TextBox` with `IsSpellCheckEnabled`
+        /// underlines its misspelled words (#1261).
+        fn use_platform_spell_checker(&self) -> AppBuilder;
+
+        /// Registers `UNUserNotificationCenter` as the notification service of the application
+        /// once the platform services are set up, so that `AppNotificationManager` shows the
+        /// notifications in the notification center (#1276). Without this call
+        /// `AppNotificationManager::is_supported()` is `false`.
+        fn use_platform_app_notifications(&self) -> AppBuilder;
+
+        /// Registers the badge count of the application's icon as the badge service of the
+        /// application once the platform services are set up, so that
+        /// `BadgeNotificationManager` shows its count on the home screen (#1276). Without this
+        /// call `BadgeNotificationManager::is_supported()` is `false`.
+        fn use_platform_badge_notifications(&self) -> AppBuilder;
+
+        /// Registers the quick actions of the home screen icon as the jump list service of the
+        /// application once the platform services are set up, so that `JumpList` sets them and
+        /// reports the action the user chooses (#1276). Without this call
+        /// `JumpList::is_supported()` is `false`.
+        fn use_platform_jump_list(&self) -> AppBuilder;
     }
 
     fn use_ios(builder: &AppBuilder, app_delegate: Option<Rc<dyn IFerroAppDelegate>>) -> AppBuilder {
@@ -149,8 +172,8 @@ mod uikit {
         };
         #[cfg(all(not(ferroui_docsrs), feature = "skia", not(feature = "quartz-metal")))]
         let builder = builder.use_harfbuzz().use_skia();
-        #[cfg(all(not(ferroui_docsrs), not(any(feature = "skia", feature = "quartz-metal"))))]
-        compile_error!("Select an iOS renderer: skia or quartz-metal");
+        // When built with `--no-default-features` (neither `skia` nor `quartz-metal`), the caller
+        // chains an external render backend such as `.use_progpu()` or `.use_progpu_rust()`.
         builder
     }
 
@@ -161,6 +184,24 @@ mod uikit {
 
         fn use_ios_with_delegate(&self, app_delegate: Rc<dyn IFerroAppDelegate>) -> AppBuilder {
             use_ios(self, Some(app_delegate))
+        }
+
+        fn use_platform_spell_checker(&self) -> AppBuilder {
+            self.after_platform_services_setup(|_| {
+                crate::IosSpellChecker::register();
+            })
+        }
+
+        fn use_platform_app_notifications(&self) -> AppBuilder {
+            self.after_platform_services_setup(|_| crate::IosAppNotificationManager::register())
+        }
+
+        fn use_platform_badge_notifications(&self) -> AppBuilder {
+            self.after_platform_services_setup(|_| crate::IosBadgeNotificationManager::register())
+        }
+
+        fn use_platform_jump_list(&self) -> AppBuilder {
+            self.after_platform_services_setup(|_| crate::IosJumpList::register())
         }
     }
 
@@ -329,6 +370,40 @@ mod uikit {
             }
             STATE.with(|state| state.borrow_mut().compositor = Some(compositor.clone()));
             locator.bind_to_self(compositor);
+
+            // Observe iOS memory warnings & background transitions globally so embedded `FerroView`
+            // apps (without `FerroAppDelegate`) still reclaim GPU/text caches under memory pressure.
+            static MEMORY_OBSERVERS: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+            MEMORY_OBSERVERS.get_or_init(|| {
+                use block2::RcBlock;
+                use objc2_foundation::{NSNotification, NSNotificationCenter};
+                use objc2_ui_kit::{
+                    UIApplicationDidEnterBackgroundNotification, UIApplicationDidReceiveMemoryWarningNotification,
+                };
+                let center = NSNotificationCenter::defaultCenter();
+                // SAFETY: notification name constants come from UIKit; the blocks live for the
+                // process lifetime and only trigger thread-safe compositor trim requests.
+                unsafe {
+                    let mem_block = RcBlock::new(|_note: std::ptr::NonNull<NSNotification>| {
+                        Compositor::request_memory_trim(ferroui_base::platform::MemoryTrimLevel::Critical);
+                    });
+                    let _ = center.addObserverForName_object_queue_usingBlock(
+                        Some(UIApplicationDidReceiveMemoryWarningNotification),
+                        None,
+                        None,
+                        &mem_block,
+                    );
+                    let bg_block = RcBlock::new(|_note: std::ptr::NonNull<NSNotification>| {
+                        Compositor::request_memory_trim(ferroui_base::platform::MemoryTrimLevel::Background);
+                    });
+                    let _ = center.addObserverForName_object_queue_usingBlock(
+                        Some(UIApplicationDidEnterBackgroundNotification),
+                        None,
+                        None,
+                        &bg_block,
+                    );
+                }
+            });
         }
 
         /// The graphics of the first mode of the options that can be

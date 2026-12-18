@@ -50,7 +50,7 @@ const ELIDED_HAS_DEFERRED: u8 = 64;
 /// How many composition visuals, and how many visuals, the move of a visual without a
 /// composition visual re-positions below it before the visual gets a composition visual of
 /// its own instead.
-const ELIDED_MOVE_VISUALS: u32 = 16;
+pub(crate) const ELIDED_MOVE_VISUALS: u32 = 16;
 const ELIDED_MOVE_NODES: u32 = 48;
 
 /// Base class for controls that provides rendering and related visual
@@ -245,6 +245,14 @@ ferro_class! {
         /// `clip_to_bounds` is set; `None` for a plain rectangular clip.
         /// (Upstream: the `IVisualWithRoundRectClip` interface.)
         fn clip_to_bounds_radius(this) -> Option<crate::CornerRadius>;
+        /// Whether the visual provides a custom hit test (upstream: `visual is ICustomHitTest`).
+        ///
+        /// Checked during composition updates when deciding whether a visual needs its own
+        /// composition visual and whether subtree-bounds hit-test culling must be disabled,
+        /// so implementations whose [`custom_hit_test`](Self::custom_hit_test) runs re-entrant
+        /// hit tests (such as `LightDismissOverlayLayer`) can override this without executing
+        /// `custom_hit_test(Point::default())` during the render pass.
+        fn has_custom_hit_test(this) -> bool;
         /// The custom hit test of the visual at a point in its own
         /// coordinates; `None` when the visual has none and is hit by what
         /// it occupies or draws. (Upstream: the `ICustomHitTest` interface;
@@ -511,7 +519,10 @@ impl VisualImpl for Visual {
             if e.attachment_point().is_some_and(|ep| ep.ptr_eq(parent)) {
                 renderer.recalculate_children(parent);
             }
-            if Self::z_index_property().as_property().holders() != 0 && this.z_index() != 0 {
+            // `holders` counts the stores of inheriting properties only: ZIndex does not
+            // inherit, so the value itself says whether the parent sorts its children. A Z
+            // index set before the visual joined its parent is only seen here.
+            if this.z_index() != 0 {
                 parent.has_non_uniform_z_index_children.set(true);
             }
         }
@@ -550,6 +561,12 @@ impl VisualImpl for Visual {
         // that left from one that has no composition visual (section 9.41).
         let source = this.presentation_source.take();
         bump_composition_holder_version();
+        if this.is_deferred_offscreen() {
+            // Wake `CompositingRenderer::promote_deferred_offscreen` on the next update pass so
+            // dead `WeakRef<Visual>` entries are pruned promptly instead of pinning RcBox slabs
+            // across page switches.
+            bump_deferred_geometry_version();
+        }
         if let Some(source) = source {
             source.renderer().add_dirty(this);
         }
@@ -584,6 +601,10 @@ impl VisualImpl for Visual {
 
     fn clip_to_bounds_radius(_this: &Self) -> Option<crate::CornerRadius> {
         None
+    }
+
+    fn has_custom_hit_test(this: &Self) -> bool {
+        this.custom_hit_test(crate::Point::default()).is_some()
     }
 
     fn custom_hit_test(_this: &Self, _point: crate::Point) -> Option<bool> {
@@ -1216,7 +1237,11 @@ impl Visual {
             })
             .detach();
         Self::clip_to_bounds_property().changed().subscribe(|_| bump_geometry_version()).detach();
-        Self::render_transform_origin_property().changed().subscribe(|_| bump_geometry_version()).detach();
+        Self::render_transform_origin_property().changed().subscribe(|change| {
+            if let Some(visual) = change.sender().downcast_ref::<Visual>() {
+                visual.render_transform_value_changed();
+            }
+        }).detach();
         Self::z_index_property().changed().subscribe(|e| {
             let Some(sender) = e.sender().downcast_ref::<Visual>() else { return };
             let parent = sender.visual_parent();
@@ -1596,8 +1621,9 @@ impl Visual {
     /// A visual that shows nothing itself has none until it is asked for here (section 9.41 of
     /// docs/porting/desktop-performance.md): it is created then, and so is the one of the
     /// visual parent, so that the offset and the parent of what is returned are those of the
-    /// visual tree. [`has_composition_visual`](Self::has_composition_visual) asks without
-    /// creating one.
+    /// visual tree. [`has_composition_visual`](Self::has_composition_visual) and
+    /// [`own_composition_visual`](Self::own_composition_visual) query without creating one or
+    /// materializing the parent.
     pub fn composition_visual(&self) -> Option<CompositionDrawListVisual> {
         let composition_visual = match self.own_composition_visual() {
             Some(composition_visual) => composition_visual,
@@ -1684,7 +1710,7 @@ impl Visual {
             || inputs.has_effect
             || inputs.has_render_transform
             || self.requires_composition_visual()
-            || self.custom_hit_test(crate::Point::default()).is_some()
+            || self.has_custom_hit_test()
     }
 
     /// Whether something outside the synchronisation of the visual tree may read or animate the
@@ -1713,16 +1739,6 @@ impl Visual {
         let existing = self.composition_visual.get();
         if existing.is_some() {
             return existing;
-        }
-        // If any ancestor was marked deferred-offscreen, clear the bit so `collect_composition_entry`
-        // still traverses down to this materialized visual.
-        let mut anc = self.visual_parent();
-        while let Some(node) = anc {
-            if !node.is_deferred_offscreen() {
-                break;
-            }
-            node.set_deferred_offscreen(false);
-            anc = node.visual_parent();
         }
         let source = self.presentation_source()?;
         let renderer = source.renderer();
@@ -1879,11 +1895,12 @@ impl Visual {
     /// For a visual that has a composition visual: the composition visuals below it that were
     /// positioned through it while it had none are positioned in it (section 9.41).
     pub(crate) fn settle_composition_offsets(&self) {
+        const ELIDED_OFFSET_MASK: u8 = ELIDED_OFFSET_THROUGH | ELIDED_OFFSET_MOVED | ELIDED_SEEN;
         let state = self.elided_state.get();
-        if state & !CHILDREN_LISTED == 0 {
+        if state & ELIDED_OFFSET_MASK == 0 {
             return;
         }
-        self.elided_state.set(state & CHILDREN_LISTED);
+        self.elided_state.set(state & !ELIDED_OFFSET_MASK);
         if state & ELIDED_OFFSET_THROUGH != 0 {
             let (mut visuals, mut nodes) = (u32::MAX, u32::MAX);
             self.synchronize_composition_offsets_below(self.elided_origin(true), &mut visuals, &mut nodes);
@@ -2016,10 +2033,10 @@ impl Visual {
             if !item.is_departed() {
                 out.push(CompositionEntry::Item(self.to_ref(), item));
             }
-        } else if self.is_deferred_offscreen() {
-            // Entire unrecorded offscreen branch has neither a draw item nor child composition visuals.
-            return;
         }
+        // Always recurse even when `is_deferred_offscreen()` is set: a container with no own
+        // `composition_item` may still have previously-recorded descendant items or descendant
+        // composition visuals that are already listed in the ancestor's `CHILDREN_LISTED` cache.
         self.collect_composition_entries(out);
     }
 
@@ -2180,11 +2197,15 @@ impl Visual {
         }
     }
 
-    /// The composition visual of the visual for the synchronisation of the visual tree with the
-    /// composition tree, which writes to it only what it writes again when the visual is
-    /// synchronized (section 9.32). Anything else asks [`composition_visual`](Self::composition_visual).
+    /// The composition visual of the visual if it already has one, without creating one, marking
+    /// it as handed out, or materializing its visual parent (section 9.32, 9.41).
+    ///
+    /// Use this for read-only inspection (such as reading compositor readback matrices) where
+    /// mutating the composition tree or forcing parent materialization is undesirable. Callers
+    /// that need to animate or observe parent-relative offsets should use
+    /// [`composition_visual`](Self::composition_visual).
     #[inline]
-    pub(crate) fn own_composition_visual(&self) -> Option<CompositionDrawListVisual> {
+    pub fn own_composition_visual(&self) -> Option<CompositionDrawListVisual> {
         if self.composition_visual_departed.get() {
             return None;
         }

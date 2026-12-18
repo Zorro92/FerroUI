@@ -10,7 +10,7 @@ use ferroui_base::media::{
     PenLineCap, PenLineJoin, SweepDirection,
 };
 use ferroui_base::platform::{IGeometryContext, IGeometryImpl, IStreamGeometryBuilder, ITransformedGeometryImpl};
-use ferroui_base::{Matrix, Point, Rect, Size};
+use ferroui_base::{Matrix, Point, Rect, RoundedRect, Size, Vector};
 use crate::native_abi::progpu::*;
 use std::any::Any;
 use std::sync::{Arc, OnceLock};
@@ -147,7 +147,7 @@ fn arc_to_cubics(arc: &progpu_native_path_segment, out: &mut Vec<progpu_native_p
             progpu_native_point { x: (center.x as f64 + x1) as f32, y: (center.y as f64 + y1) as f32 }
         };
         let control1 = progpu_native_point { x: (center.x as f64 + x0 + t0x) as f32, y: (center.y as f64 + y0 + t0y) as f32 };
-        let mut cubic = segment(PROGPU_NATIVE_PATH_SEGMENT_CUBIC as u32, start, control1);
+        let mut cubic = segment(PROGPU_NATIVE_PATH_SEGMENT_CUBIC, start, control1);
         cubic.p2 = progpu_native_point { x: (center.x as f64 + x1 - t1x) as f32, y: (center.y as f64 + y1 - t1y) as f32 };
         cubic.p3 = end;
         out.push(cubic);
@@ -171,6 +171,17 @@ struct StrokeBoundsKey {
     join: u8,
 }
 
+/// Analytic primitive shape recognized from canonical `PathData` contours so
+/// `draw_geometry` and `push_geometry_clip` can bypass the PathAtlas compute rasterizer
+/// and render/clip with infinite crispness at any zoom level.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum AnalyticShape {
+    /// Axis-aligned rectangle or rounded rectangle (all four corners may have distinct radii).
+    RoundedRect(RoundedRect),
+    /// Axis-aligned ellipse inscribed in `rect`.
+    Ellipse(Rect),
+}
+
 /// The figures and segments of a geometry, in the query transport of the engine.
 #[derive(Default)]
 pub struct PathData {
@@ -179,6 +190,7 @@ pub struct PathData {
     flags: Vec<u8>,
     fill_rule: FillRule,
     bounds_cache: std::sync::OnceLock<Rect>,
+    analytic_shape_cache: std::sync::OnceLock<Option<AnalyticShape>>,
     stroke_bounds_cache: std::sync::Mutex<Option<(StrokeBoundsKey, Option<Rect>)>>,
     stroke_cache: std::sync::Mutex<Option<(u32, Option<Arc<FlatStrokePolylines>>)>>,
 }
@@ -189,12 +201,17 @@ impl Clone for PathData {
         if let Some(b) = self.bounds_cache.get() {
             let _ = bounds_cache.set(*b);
         }
+        let analytic_shape_cache = std::sync::OnceLock::new();
+        if let Some(shape) = self.analytic_shape_cache.get() {
+            let _ = analytic_shape_cache.set(*shape);
+        }
         Self {
             figures: self.figures.clone(),
             segments: self.segments.clone(),
             flags: self.flags.clone(),
             fill_rule: self.fill_rule,
             bounds_cache,
+            analytic_shape_cache,
             stroke_bounds_cache: std::sync::Mutex::new(None),
             stroke_cache: std::sync::Mutex::new(None),
         }
@@ -219,8 +236,8 @@ impl PathData {
 
     fn native_fill_rule(&self) -> u32 {
         match self.fill_rule {
-            FillRule::EvenOdd => PROGPU_NATIVE_FILL_RULE_EVEN_ODD as u32,
-            FillRule::NonZero => PROGPU_NATIVE_FILL_RULE_NON_ZERO as u32,
+            FillRule::EvenOdd => PROGPU_NATIVE_FILL_RULE_EVEN_ODD,
+            FillRule::NonZero => PROGPU_NATIVE_FILL_RULE_NON_ZERO,
         }
     }
 
@@ -229,9 +246,135 @@ impl PathData {
         let mut result = Vec::with_capacity(self.segments.len());
         for figure in self.figures.iter().filter(|figure| figure.flags & FIGURE_FILLED != 0) {
             let first = figure.first_segment as usize;
-            result.extend_from_slice(&self.segments[first..first + figure.segment_count as usize]);
+            let count = figure.segment_count as usize;
+            if count == 0 {
+                continue;
+            }
+            let slice = &self.segments[first..first + count];
+            result.extend_from_slice(slice);
+            // Open filled figures close implicitly from their last point back to the figure start.
+            let last_end = end_point(&slice[count - 1]);
+            if last_end.x != figure.start.x || last_end.y != figure.start.y {
+                result.push(segment(PROGPU_NATIVE_PATH_SEGMENT_LINE, last_end, figure.start));
+            }
         }
         result
+    }
+
+    /// Flattens the filled figures into device space under `transform` (`<= tolerance` px error)
+    /// and clips each closed contour against `clip` via Sutherland-Hodgman. Preserves exact
+    /// NonZero and EvenOdd winding for every point inside `clip`, allowing oversized zoomed paths
+    /// and vector clip masks (> 4092 px) to render at full 1:1 resolution with zero atlas failure.
+    pub(crate) fn clip_to_device_rect(
+        &self,
+        transform: &Matrix,
+        clip: Rect,
+        tolerance: f64,
+    ) -> Option<(Vec<progpu_native_path_segment>, Rect)> {
+        if !(clip.width.is_finite() && clip.height.is_finite() && clip.width > 0.0 && clip.height > 0.0) {
+            return None;
+        }
+        let tol = tolerance.max(0.125);
+        let tol_sq = tol * tol;
+        let mut segments = Vec::new();
+        let mut expanded = Vec::new();
+        let mut contour = Vec::new();
+        let mut buf_a = Vec::new();
+        let mut buf_b = Vec::new();
+        let (mut min_x, mut min_y, mut max_x, mut max_y) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+
+        for figure in self.figures.iter().filter(|figure| figure.flags & FIGURE_FILLED != 0) {
+            let first = figure.first_segment as usize;
+            let count = figure.segment_count as usize;
+            if count == 0 {
+                continue;
+            }
+            contour.clear();
+            let start = transform_f64(transform, figure.start);
+            if !(start.0.is_finite() && start.1.is_finite()) {
+                continue;
+            }
+            contour.push(start);
+            for raw in &self.segments[first..first + count] {
+                expanded.clear();
+                if raw.kind == PROGPU_NATIVE_PATH_SEGMENT_ARC {
+                    arc_to_cubics(raw, &mut expanded);
+                } else {
+                    expanded.push(*raw);
+                }
+                for seg in &expanded {
+                    let p0 = transform_f64(transform, seg.p0);
+                    match seg.kind {
+                        k if k == PROGPU_NATIVE_PATH_SEGMENT_LINE => {
+                            contour.push(transform_f64(transform, seg.p1));
+                        }
+                        k if k == PROGPU_NATIVE_PATH_SEGMENT_QUADRATIC => {
+                            let p1 = transform_f64(transform, seg.p1);
+                            let p2 = transform_f64(transform, seg.p2);
+                            flatten_quad_clipped(p0, p1, p2, clip, tol_sq, 0, &mut contour);
+                        }
+                        k if k == PROGPU_NATIVE_PATH_SEGMENT_CUBIC => {
+                            let p1 = transform_f64(transform, seg.p1);
+                            let p2 = transform_f64(transform, seg.p2);
+                            let p3 = transform_f64(transform, seg.p3);
+                            flatten_cubic_clipped(p0, p1, p2, p3, clip, tol_sq, 0, &mut contour);
+                        }
+                        k if k == PROGPU_NATIVE_PATH_SEGMENT_RATIONAL_QUADRATIC => {
+                            let p1 = transform_f64(transform, seg.p1);
+                            let p2 = transform_f64(transform, seg.p2);
+                            let w1 = f64::from(f32::from_bits(seg.pad0));
+                            flatten_rational_quad_clipped(p0, p1, p2, w1, clip, tol, &mut contour);
+                        }
+                        k if k == PROGPU_NATIVE_PATH_SEGMENT_RATIONAL_CUBIC => {
+                            let p1 = transform_f64(transform, seg.p1);
+                            let p2 = transform_f64(transform, seg.p2);
+                            let p3 = transform_f64(transform, seg.p3);
+                            let w1 = f64::from(f32::from_bits(seg.pad0));
+                            let w2 = f64::from(f32::from_bits(seg.pad1));
+                            flatten_rational_cubic_clipped(p0, p1, p2, p3, w1, w2, clip, tol, &mut contour);
+                        }
+                        _ => {
+                            contour.push(transform_f64(transform, end_point(seg)));
+                        }
+                    }
+                }
+            }
+            if contour.len() < 3 {
+                continue;
+            }
+            clip_polygon_to_rect(&contour, clip, &mut buf_a, &mut buf_b);
+            if buf_a.len() < 3 {
+                continue;
+            }
+            let (mut c_min_x, mut c_min_y, mut c_max_x, mut c_max_y) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+            for &(x, y) in &buf_a {
+                c_min_x = c_min_x.min(x);
+                c_min_y = c_min_y.min(y);
+                c_max_x = c_max_x.max(x);
+                c_max_y = c_max_y.max(y);
+            }
+            if (c_max_x - c_min_x) <= 1e-5 || (c_max_y - c_min_y) <= 1e-5 {
+                continue;
+            }
+            min_x = min_x.min(c_min_x);
+            min_y = min_y.min(c_min_y);
+            max_x = max_x.max(c_max_x);
+            max_y = max_y.max(c_max_y);
+            let n = buf_a.len();
+            for i in 0..n {
+                let a = buf_a[i];
+                let b = buf_a[(i + 1) % n];
+                let pa = progpu_native_point { x: a.0 as f32, y: a.1 as f32 };
+                let pb = progpu_native_point { x: b.0 as f32, y: b.1 as f32 };
+                if pa.x != pb.x || pa.y != pb.y {
+                    segments.push(segment(PROGPU_NATIVE_PATH_SEGMENT_LINE, pa, pb));
+                }
+            }
+        }
+        if segments.is_empty() || !(min_x.is_finite() && min_y.is_finite() && max_x > min_x && max_y > min_y) {
+            return None;
+        }
+        Some((segments, Rect::new(min_x, min_y, max_x - min_x, max_y - min_y)))
     }
 
     /// The data of a rectangle (one closed, filled figure).
@@ -292,7 +435,7 @@ impl PathData {
             let first = result.segments.len() as u32;
             for (index, start) in contour.iter().enumerate() {
                 let end = contour[(index + 1) % contour.len()];
-                result.segments.push(segment(PROGPU_NATIVE_PATH_SEGMENT_LINE as u32, *start, end));
+                result.segments.push(segment(PROGPU_NATIVE_PATH_SEGMENT_LINE, *start, end));
                 result.flags.push(SEGMENT_STROKED);
             }
             result.figures.push(progpu_native_geometry_query_figure {
@@ -309,7 +452,7 @@ impl PathData {
     /// output of the engine's widening.
     fn contours(segments: &[progpu_native_path_segment], fill_rule: u32) -> Self {
         let mut result = PathData {
-            fill_rule: if fill_rule == PROGPU_NATIVE_FILL_RULE_EVEN_ODD as u32 { FillRule::EvenOdd } else { FillRule::NonZero },
+            fill_rule: if fill_rule == PROGPU_NATIVE_FILL_RULE_EVEN_ODD { FillRule::EvenOdd } else { FillRule::NonZero },
             ..Default::default()
         };
         let mut current: Option<progpu_native_point> = None;
@@ -343,7 +486,7 @@ impl PathData {
             let flags = &self.flags[figure.first_segment as usize..(figure.first_segment + figure.segment_count) as usize];
             for (value, flag) in source.iter().zip(flags) {
                 pieces.clear();
-                if value.kind == PROGPU_NATIVE_PATH_SEGMENT_ARC as u32 {
+                if value.kind == PROGPU_NATIVE_PATH_SEGMENT_ARC {
                     arc_to_cubics(value, &mut pieces);
                 } else {
                     pieces.push(*value);
@@ -352,10 +495,10 @@ impl PathData {
                     let mut mapped = *piece;
                     mapped.p0 = map(piece.p0);
                     mapped.p1 = map(piece.p1);
-                    if piece.kind != PROGPU_NATIVE_PATH_SEGMENT_LINE as u32 {
+                    if piece.kind != PROGPU_NATIVE_PATH_SEGMENT_LINE {
                         mapped.p2 = map(piece.p2);
                     }
-                    if piece.kind == PROGPU_NATIVE_PATH_SEGMENT_CUBIC as u32 || piece.kind == PROGPU_NATIVE_PATH_SEGMENT_RATIONAL_CUBIC as u32 {
+                    if piece.kind == PROGPU_NATIVE_PATH_SEGMENT_CUBIC || piece.kind == PROGPU_NATIVE_PATH_SEGMENT_RATIONAL_CUBIC {
                         mapped.p3 = map(piece.p3);
                     }
                     result.segments.push(mapped);
@@ -400,7 +543,7 @@ impl PathData {
             let end = first.checked_add(figure.segment_count as usize)?;
             let segs = self.segments.get(first..end)?;
             for seg in segs {
-                if seg.kind != PROGPU_NATIVE_PATH_SEGMENT_LINE as u32 {
+                if seg.kind != PROGPU_NATIVE_PATH_SEGMENT_LINE {
                     return None;
                 }
                 if !include(seg.p0) || !include(seg.p1) {
@@ -415,6 +558,288 @@ impl PathData {
         } else {
             None
         }
+    }
+
+    /// Returns the recognized analytic primitive (axis-aligned rectangle, rounded rectangle,
+    /// or ellipse) if this path's single closed filled contour matches one exactly. Cached
+    /// once per immutable `PathData`.
+    pub(crate) fn analytic_shape(&self) -> Option<AnalyticShape> {
+        *self.analytic_shape_cache.get_or_init(|| self.detect_analytic_shape())
+    }
+
+    fn detect_analytic_shape(&self) -> Option<AnalyticShape> {
+        if self.figures.len() != 1 {
+            return None;
+        }
+        let figure = &self.figures[0];
+        if figure.flags & FIGURE_FILLED == 0 || figure.segment_count < 2 || figure.segment_count > 12 {
+            return None;
+        }
+        let first = figure.first_segment as usize;
+        let count = figure.segment_count as usize;
+        let end = first.checked_add(count)?;
+        let segs = self.segments.get(first..end)?;
+        let flags = self.flags.get(first..end)?;
+
+        const DEGEN_EPS: f64 = 1e-4;
+        const CONT_EPS: f64 = 1e-2;
+        const KAPPA: f64 = 0.5522847498307936;
+
+        let finite_pt = |p: progpu_native_point| p.x.is_finite() && p.y.is_finite();
+        let dist = |a: progpu_native_point, b: progpu_native_point| ((a.x - b.x) as f64).hypot((a.y - b.y) as f64);
+
+        let mut clean: Vec<progpu_native_path_segment> = Vec::with_capacity(count + 1);
+        for (seg, &flag) in segs.iter().zip(flags.iter()) {
+            if flag & SEGMENT_STROKED == 0 {
+                return None;
+            }
+            match seg.kind as i32 {
+                k if k == PROGPU_NATIVE_PATH_SEGMENT_LINE as i32 => {
+                    if !finite_pt(seg.p0) || !finite_pt(seg.p1) {
+                        return None;
+                    }
+                    if dist(seg.p0, seg.p1) > DEGEN_EPS {
+                        clean.push(*seg);
+                    }
+                }
+                k if k == PROGPU_NATIVE_PATH_SEGMENT_CUBIC as i32 => {
+                    if !finite_pt(seg.p0) || !finite_pt(seg.p1) || !finite_pt(seg.p2) || !finite_pt(seg.p3) {
+                        return None;
+                    }
+                    if dist(seg.p0, seg.p1) > DEGEN_EPS
+                        || dist(seg.p0, seg.p2) > DEGEN_EPS
+                        || dist(seg.p0, seg.p3) > DEGEN_EPS
+                    {
+                        clean.push(*seg);
+                    }
+                }
+                k if k == PROGPU_NATIVE_PATH_SEGMENT_ARC as i32 => {
+                    if !finite_pt(seg.p0) || !finite_pt(seg.p1) || !finite_pt(seg.p2) || !finite_pt(seg.p3) {
+                        return None;
+                    }
+                    let sweep = f32::from_bits(seg.pad1);
+                    if !sweep.is_finite() {
+                        return None;
+                    }
+                    if dist(seg.p0, seg.p1) > DEGEN_EPS || sweep.abs() as f64 > DEGEN_EPS {
+                        clean.push(*seg);
+                    }
+                }
+                _ => return None,
+            }
+        }
+        if clean.len() < 2 {
+            return None;
+        }
+        for pair in clean.windows(2) {
+            if dist(end_point(&pair[0]), pair[1].p0) > CONT_EPS {
+                return None;
+            }
+        }
+        let last_end = end_point(clean.last()?);
+        let first_start = clean[0].p0;
+        if dist(last_end, first_start) > CONT_EPS {
+            clean.push(segment(PROGPU_NATIVE_PATH_SEGMENT_LINE, last_end, first_start));
+        }
+        if clean.len() < 2 || clean.len() > 8 {
+            return None;
+        }
+
+        if clean.len() == 2
+            && clean[0].kind == PROGPU_NATIVE_PATH_SEGMENT_ARC
+            && clean[1].kind == PROGPU_NATIVE_PATH_SEGMENT_ARC
+        {
+            let arc_axes = |arc: &progpu_native_path_segment| -> Option<(f64, f64, f64, f64, f64)> {
+                let rot = f32::from_bits(arc.pad2) as f64;
+                let sweep = f32::from_bits(arc.pad1) as f64;
+                if !rot.is_finite() || !sweep.is_finite() {
+                    return None;
+                }
+                let (rx, ry) = if rot.sin().abs() <= 1e-3 {
+                    (arc.p3.x as f64, arc.p3.y as f64)
+                } else if rot.cos().abs() <= 1e-3 {
+                    (arc.p3.y as f64, arc.p3.x as f64)
+                } else {
+                    return None;
+                };
+                if rx > DEGEN_EPS && ry > DEGEN_EPS {
+                    Some((arc.p2.x as f64, arc.p2.y as f64, rx, ry, sweep))
+                } else {
+                    None
+                }
+            };
+            if let (Some((cx0, cy0, rx0, ry0, s0)), Some((cx1, cy1, rx1, ry1, s1))) =
+                (arc_axes(&clean[0]), arc_axes(&clean[1]))
+            {
+                let tol = (rx0.max(ry0) * 1e-3).max(1e-2);
+                if (cx0 - cx1).abs() <= tol
+                    && (cy0 - cy1).abs() <= tol
+                    && (rx0 - rx1).abs() <= tol
+                    && (ry0 - ry1).abs() <= tol
+                    && s0 * s1 > 0.0
+                    && (s0.abs() - std::f64::consts::PI).abs() <= 2e-2
+                    && (s1.abs() - std::f64::consts::PI).abs() <= 2e-2
+                {
+                    return Some(AnalyticShape::Ellipse(Rect::new(cx0 - rx0, cy0 - ry0, 2.0 * rx0, 2.0 * ry0)));
+                }
+            }
+            return None;
+        }
+
+        let (mut min_x, mut min_y, mut max_x, mut max_y) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for seg in &clean {
+            let p0 = seg.p0;
+            let p1 = end_point(seg);
+            min_x = min_x.min(p0.x as f64).min(p1.x as f64);
+            min_y = min_y.min(p0.y as f64).min(p1.y as f64);
+            max_x = max_x.max(p0.x as f64).max(p1.x as f64);
+            max_y = max_y.max(p0.y as f64).max(p1.y as f64);
+        }
+        let w = max_x - min_x;
+        let h = max_y - min_y;
+        if !(w > 1e-3 && h > 1e-3 && w.is_finite() && h.is_finite()) {
+            return None;
+        }
+        let tol = (w.max(h) * 2e-4).max(1e-3);
+
+        let mut line_len = [0.0f64; 4];
+        let mut line_seen = [false; 4];
+        let mut radii = [Vector::ZERO; 4];
+        let mut corner_seen = [false; 4];
+        let mut dir: i8 = 0;
+
+        let check_dir = |dir: &mut i8, d: i8| -> bool {
+            if *dir == 0 {
+                *dir = d;
+                true
+            } else {
+                *dir == d
+            }
+        };
+
+        for seg in &clean {
+            let ax = seg.p0.x as f64;
+            let ay = seg.p0.y as f64;
+            let ep = end_point(seg);
+            let bx = ep.x as f64;
+            let by = ep.y as f64;
+            if seg.kind == PROGPU_NATIVE_PATH_SEGMENT_LINE {
+                let (side, seg_dir, len) = if (ay - min_y).abs() <= tol && (by - min_y).abs() <= tol {
+                    (0usize, if bx > ax { 1i8 } else { -1i8 }, (bx - ax).abs())
+                } else if (ax - max_x).abs() <= tol && (bx - max_x).abs() <= tol {
+                    (1usize, if by > ay { 1i8 } else { -1i8 }, (by - ay).abs())
+                } else if (ay - max_y).abs() <= tol && (by - max_y).abs() <= tol {
+                    (2usize, if bx < ax { 1i8 } else { -1i8 }, (bx - ax).abs())
+                } else if (ax - min_x).abs() <= tol && (bx - min_x).abs() <= tol {
+                    (3usize, if by < ay { 1i8 } else { -1i8 }, (by - ay).abs())
+                } else {
+                    return None;
+                };
+                if line_seen[side] || !check_dir(&mut dir, seg_dir) {
+                    return None;
+                }
+                line_seen[side] = true;
+                line_len[side] = len;
+            } else {
+                let on_top = |y: f64| (y - min_y).abs() <= tol;
+                let on_right = |x: f64| (x - max_x).abs() <= tol;
+                let on_bottom = |y: f64| (y - max_y).abs() <= tol;
+                let on_left = |x: f64| (x - min_x).abs() <= tol;
+
+                let matched = if on_top(ay) && on_right(bx) && ax < max_x - tol && by > min_y + tol {
+                    Some((1usize, max_x, min_y, 1i8))
+                } else if on_right(ax) && on_top(by) && ay > min_y + tol && bx < max_x - tol {
+                    Some((1usize, max_x, min_y, -1i8))
+                } else if on_right(ax) && on_bottom(by) && ay < max_y - tol && bx < max_x - tol {
+                    Some((2usize, max_x, max_y, 1i8))
+                } else if on_bottom(ay) && on_right(bx) && ax < max_x - tol && by < max_y - tol {
+                    Some((2usize, max_x, max_y, -1i8))
+                } else if on_bottom(ay) && on_left(bx) && ax > min_x + tol && by < max_y - tol {
+                    Some((3usize, min_x, max_y, 1i8))
+                } else if on_left(ax) && on_bottom(by) && ay < max_y - tol && bx > min_x + tol {
+                    Some((3usize, min_x, max_y, -1i8))
+                } else if on_left(ax) && on_top(by) && ay > min_y + tol && bx > min_x + tol {
+                    Some((0usize, min_x, min_y, 1i8))
+                } else if on_top(ay) && on_left(bx) && ax > min_x + tol && by > min_y + tol {
+                    Some((0usize, min_x, min_y, -1i8))
+                } else {
+                    None
+                };
+                let (corner, cx_box, cy_box, seg_dir) = matched?;
+                if corner_seen[corner] || !check_dir(&mut dir, seg_dir) {
+                    return None;
+                }
+                let rx = (ax - bx).abs();
+                let ry = (ay - by).abs();
+                if rx <= tol || ry <= tol || rx > w + tol || ry > h + tol {
+                    return None;
+                }
+                let curve_tol = (rx.max(ry) * 5e-3).max(tol * 2.0);
+                if seg.kind == PROGPU_NATIVE_PATH_SEGMENT_CUBIC {
+                    let exp_p1x = ax + KAPPA * (cx_box - ax);
+                    let exp_p1y = ay + KAPPA * (cy_box - ay);
+                    let exp_p2x = bx + KAPPA * (cx_box - bx);
+                    let exp_p2y = by + KAPPA * (cy_box - by);
+                    if (seg.p1.x as f64 - exp_p1x).hypot(seg.p1.y as f64 - exp_p1y) > curve_tol
+                        || (seg.p2.x as f64 - exp_p2x).hypot(seg.p2.y as f64 - exp_p2y) > curve_tol
+                    {
+                        return None;
+                    }
+                } else {
+                    let rot = f32::from_bits(seg.pad2) as f64;
+                    let sweep = f32::from_bits(seg.pad1) as f64;
+                    if !rot.is_finite() || !sweep.is_finite() {
+                        return None;
+                    }
+                    let (arx, ary) = if rot.sin().abs() <= 1e-3 {
+                        (seg.p3.x as f64, seg.p3.y as f64)
+                    } else if rot.cos().abs() <= 1e-3 {
+                        (seg.p3.y as f64, seg.p3.x as f64)
+                    } else {
+                        return None;
+                    };
+                    if (sweep.abs() - std::f64::consts::FRAC_PI_2).abs() > 2e-2
+                        || (sweep > 0.0) != (seg_dir > 0)
+                        || (arx - rx).abs() > curve_tol
+                        || (ary - ry).abs() > curve_tol
+                    {
+                        return None;
+                    }
+                    let exp_cx = if cx_box == min_x { min_x + rx } else { max_x - rx };
+                    let exp_cy = if cy_box == min_y { min_y + ry } else { max_y - ry };
+                    if (seg.p2.x as f64 - exp_cx).hypot(seg.p2.y as f64 - exp_cy) > curve_tol {
+                        return None;
+                    }
+                }
+                corner_seen[corner] = true;
+                radii[corner] = Vector::new(rx, ry);
+            }
+        }
+
+        let side_tol = tol * 4.0;
+        if (radii[0].x + line_len[0] + radii[1].x - w).abs() > side_tol
+            || (radii[1].y + line_len[1] + radii[2].y - h).abs() > side_tol
+            || (radii[2].x + line_len[2] + radii[3].x - w).abs() > side_tol
+            || (radii[3].y + line_len[3] + radii[0].y - h).abs() > side_tol
+        {
+            return None;
+        }
+
+        let rect = Rect::new(min_x, min_y, w, h);
+        if !line_seen.iter().any(|&s| s)
+            && corner_seen.iter().all(|&c| c)
+            && radii.iter().all(|r| (r.x - w * 0.5).abs() <= side_tol && (r.y - h * 0.5).abs() <= side_tol)
+        {
+            return Some(AnalyticShape::Ellipse(rect));
+        }
+
+        Some(AnalyticShape::RoundedRect(RoundedRect {
+            rect,
+            radii_top_left: radii[0],
+            radii_top_right: radii[1],
+            radii_bottom_right: radii[2],
+            radii_bottom_left: radii[3],
+        }))
     }
 
     /// The tight bounds of the geometry (every figure's start point included).
@@ -568,7 +993,7 @@ impl PathData {
             let mut end_pt: Option<(f64, f64)> = None;
 
             for (seg, &flag) in segs.iter().zip(flags.iter()) {
-                if seg.kind != PROGPU_NATIVE_PATH_SEGMENT_LINE as u32 {
+                if seg.kind != PROGPU_NATIVE_PATH_SEGMENT_LINE {
                     return None;
                 }
                 if flag & SEGMENT_STROKED == 0 {
@@ -796,11 +1221,11 @@ impl PathData {
                 }
                 let value = &self.segments[index];
                 match value.kind {
-                    kind if kind == PROGPU_NATIVE_PATH_SEGMENT_LINE as u32 => points.push(value.p1),
-                    kind if kind == PROGPU_NATIVE_PATH_SEGMENT_QUADRATIC as u32 => {
+                    kind if kind == PROGPU_NATIVE_PATH_SEGMENT_LINE => points.push(value.p1),
+                    kind if kind == PROGPU_NATIVE_PATH_SEGMENT_QUADRATIC => {
                         flatten(&[value.p0, value.p1, value.p2], tolerance, &mut points)
                     }
-                    kind if kind == PROGPU_NATIVE_PATH_SEGMENT_CUBIC as u32 => {
+                    kind if kind == PROGPU_NATIVE_PATH_SEGMENT_CUBIC => {
                         flatten(&[value.p0, value.p1, value.p2, value.p3], tolerance, &mut points)
                     }
                     _ => return None,
@@ -886,7 +1311,7 @@ impl PathData {
             let mut commands = vec![GeometryPathSegment::MoveTo(to_point(figure.start))];
             for value in &self.segments[range] {
                 pieces.clear();
-                if value.kind == PROGPU_NATIVE_PATH_SEGMENT_ARC as u32 {
+                if value.kind == PROGPU_NATIVE_PATH_SEGMENT_ARC {
                     arc_to_cubics(value, &mut pieces);
                 } else {
                     pieces.push(*value);
@@ -954,6 +1379,212 @@ fn flatten(control: &[progpu_native_point], tolerance: f64, points: &mut Vec<pro
     }
 }
 
+#[inline]
+fn transform_f64(m: &Matrix, p: progpu_native_point) -> (f64, f64) {
+    let x = f64::from(p.x);
+    let y = f64::from(p.y);
+    (x * m.m11 + y * m.m21 + m.m31, x * m.m12 + y * m.m22 + m.m32)
+}
+
+#[inline]
+fn hull_outside_one_side(pts: &[(f64, f64)], clip: Rect) -> bool {
+    let (l, t, r, b) = (clip.x, clip.y, clip.x + clip.width, clip.y + clip.height);
+    pts.iter().all(|&(x, _)| x <= l)
+        || pts.iter().all(|&(x, _)| x >= r)
+        || pts.iter().all(|&(_, y)| y <= t)
+        || pts.iter().all(|&(_, y)| y >= b)
+}
+
+fn flatten_quad_clipped(
+    p0: (f64, f64),
+    p1: (f64, f64),
+    p2: (f64, f64),
+    clip: Rect,
+    tol_sq: f64,
+    depth: u8,
+    out: &mut Vec<(f64, f64)>,
+) {
+    if depth >= 12 || hull_outside_one_side(&[p0, p1, p2], clip) {
+        out.push(p2);
+        return;
+    }
+    let dx = p0.0 - 2.0 * p1.0 + p2.0;
+    let dy = p0.1 - 2.0 * p1.1 + p2.1;
+    if dx * dx + dy * dy <= 16.0 * tol_sq {
+        out.push(p2);
+        return;
+    }
+    let q0 = ((p0.0 + p1.0) * 0.5, (p0.1 + p1.1) * 0.5);
+    let q1 = ((p1.0 + p2.0) * 0.5, (p1.1 + p2.1) * 0.5);
+    let mid = ((q0.0 + q1.0) * 0.5, (q0.1 + q1.1) * 0.5);
+    flatten_quad_clipped(p0, q0, mid, clip, tol_sq, depth + 1, out);
+    flatten_quad_clipped(mid, q1, p2, clip, tol_sq, depth + 1, out);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn flatten_cubic_clipped(
+    p0: (f64, f64),
+    p1: (f64, f64),
+    p2: (f64, f64),
+    p3: (f64, f64),
+    clip: Rect,
+    tol_sq: f64,
+    depth: u8,
+    out: &mut Vec<(f64, f64)>,
+) {
+    if depth >= 12 || hull_outside_one_side(&[p0, p1, p2, p3], clip) {
+        out.push(p3);
+        return;
+    }
+    let ux = 3.0 * p1.0 - 2.0 * p0.0 - p3.0;
+    let uy = 3.0 * p1.1 - 2.0 * p0.1 - p3.1;
+    let vx = 3.0 * p2.0 - p0.0 - 2.0 * p3.0;
+    let vy = 3.0 * p2.1 - p0.1 - 2.0 * p3.1;
+    if (ux * ux + uy * uy).max(vx * vx + vy * vy) <= 16.0 * tol_sq {
+        out.push(p3);
+        return;
+    }
+    let m01 = ((p0.0 + p1.0) * 0.5, (p0.1 + p1.1) * 0.5);
+    let m12 = ((p1.0 + p2.0) * 0.5, (p1.1 + p2.1) * 0.5);
+    let m23 = ((p2.0 + p3.0) * 0.5, (p2.1 + p3.1) * 0.5);
+    let m012 = ((m01.0 + m12.0) * 0.5, (m01.1 + m12.1) * 0.5);
+    let m123 = ((m12.0 + m23.0) * 0.5, (m12.1 + m23.1) * 0.5);
+    let mid = ((m012.0 + m123.0) * 0.5, (m012.1 + m123.1) * 0.5);
+    flatten_cubic_clipped(p0, m01, m012, mid, clip, tol_sq, depth + 1, out);
+    flatten_cubic_clipped(mid, m123, m23, p3, clip, tol_sq, depth + 1, out);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn flatten_rational_quad_clipped(
+    p0: (f64, f64),
+    p1: (f64, f64),
+    p2: (f64, f64),
+    w1: f64,
+    clip: Rect,
+    tol: f64,
+    out: &mut Vec<(f64, f64)>,
+) {
+    if !(w1.is_finite() && w1 > 0.0) || hull_outside_one_side(&[p0, p1, p2], clip) {
+        out.push(p2);
+        return;
+    }
+    let span = ((p0.0 - p1.0).hypot(p0.1 - p1.1) + (p1.0 - p2.0).hypot(p1.1 - p2.1)).min(clip.width.hypot(clip.height) * 4.0);
+    let pieces = ((span / (tol * 2.0)).sqrt().ceil() as usize).clamp(4, 256);
+    for i in 1..=pieces {
+        let t = i as f64 / pieces as f64;
+        let u = 1.0 - t;
+        let a = u * u;
+        let b = 2.0 * u * t * w1;
+        let c = t * t;
+        let denom = a + b + c;
+        out.push(((a * p0.0 + b * p1.0 + c * p2.0) / denom, (a * p0.1 + b * p1.1 + c * p2.1) / denom));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn flatten_rational_cubic_clipped(
+    p0: (f64, f64),
+    p1: (f64, f64),
+    p2: (f64, f64),
+    p3: (f64, f64),
+    w1: f64,
+    w2: f64,
+    clip: Rect,
+    tol: f64,
+    out: &mut Vec<(f64, f64)>,
+) {
+    if !(w1.is_finite() && w1 > 0.0 && w2.is_finite() && w2 > 0.0) || hull_outside_one_side(&[p0, p1, p2, p3], clip) {
+        out.push(p3);
+        return;
+    }
+    let span = ((p0.0 - p1.0).hypot(p0.1 - p1.1) + (p1.0 - p2.0).hypot(p1.1 - p2.1) + (p2.0 - p3.0).hypot(p2.1 - p3.1))
+        .min(clip.width.hypot(clip.height) * 4.0);
+    let pieces = ((span / (tol * 2.0)).sqrt().ceil() as usize).clamp(4, 256);
+    for i in 1..=pieces {
+        let t = i as f64 / pieces as f64;
+        let u = 1.0 - t;
+        let a = u * u * u;
+        let b = 3.0 * u * u * t * w1;
+        let c = 3.0 * u * t * t * w2;
+        let d = t * t * t;
+        let denom = a + b + c + d;
+        out.push((
+            (a * p0.0 + b * p1.0 + c * p2.0 + d * p3.0) / denom,
+            (a * p0.1 + b * p1.1 + c * p2.1 + d * p3.1) / denom,
+        ));
+    }
+}
+
+/// Sutherland-Hodgman clip of a closed polygon against an axis-aligned rectangle `clip`.
+/// Output vertices are placed in `buf_a`.
+fn clip_polygon_to_rect(poly: &[(f64, f64)], clip: Rect, buf_a: &mut Vec<(f64, f64)>, buf_b: &mut Vec<(f64, f64)>) {
+    let (l, t, r, b) = (clip.x, clip.y, clip.x + clip.width, clip.y + clip.height);
+    buf_a.clear();
+    buf_a.extend_from_slice(poly);
+
+    let clip_edge = |src: &[(f64, f64)], dst: &mut Vec<(f64, f64)>, inside: fn((f64, f64), f64) -> bool, intersect: fn((f64, f64), (f64, f64), f64) -> (f64, f64), edge: f64| {
+        dst.clear();
+        if src.is_empty() {
+            return;
+        }
+        let mut prev = src[src.len() - 1];
+        let mut prev_in = inside(prev, edge);
+        for &curr in src {
+            let curr_in = inside(curr, edge);
+            if curr_in {
+                if !prev_in {
+                    dst.push(intersect(prev, curr, edge));
+                }
+                dst.push(curr);
+            } else if prev_in {
+                dst.push(intersect(prev, curr, edge));
+            }
+            prev = curr;
+            prev_in = curr_in;
+        }
+    };
+
+    let ix_x = |a: (f64, f64), c: (f64, f64), x: f64| -> (f64, f64) {
+        let dx = c.0 - a.0;
+        let y = if dx.abs() > 1e-12 { a.1 + (x - a.0) * (c.1 - a.1) / dx } else { a.1 };
+        (x, y)
+    };
+    let ix_y = |a: (f64, f64), c: (f64, f64), y: f64| -> (f64, f64) {
+        let dy = c.1 - a.1;
+        let x = if dy.abs() > 1e-12 { a.0 + (y - a.1) * (c.0 - a.0) / dy } else { a.0 };
+        (x, y)
+    };
+
+    clip_edge(buf_a, buf_b, |p, e| p.0 >= e, ix_x, l);
+    clip_edge(buf_b, buf_a, |p, e| p.0 <= e, ix_x, r);
+    clip_edge(buf_a, buf_b, |p, e| p.1 >= e, ix_y, t);
+    clip_edge(buf_b, buf_a, |p, e| p.1 <= e, ix_y, b);
+
+    // Deduplicate consecutive near-identical vertices (and wrap-around duplicate).
+    buf_b.clear();
+    for &p in buf_a.iter() {
+        if !(p.0.is_finite() && p.1.is_finite()) {
+            continue;
+        }
+        if let Some(&last) = buf_b.last() {
+            if (p.0 - last.0).abs() <= 1e-6 && (p.1 - last.1).abs() <= 1e-6 {
+                continue;
+            }
+        }
+        buf_b.push(p);
+    }
+    while buf_b.len() > 1 {
+        let first = buf_b[0];
+        let last = buf_b[buf_b.len() - 1];
+        if (first.0 - last.0).abs() <= 1e-6 && (first.1 - last.1).abs() <= 1e-6 {
+            buf_b.pop();
+        } else {
+            break;
+        }
+    }
+    std::mem::swap(buf_a, buf_b);
+}
+
 /// The pen of the engine's stroke batch: thickness, miter limit, caps, join, and the dashes in
 /// multiples of the thickness with their offset.
 pub(crate) fn stroke_pen(pen: &dyn IPen) -> (progpu_native_geometry_query_pen, Vec<f32>) {
@@ -965,13 +1596,13 @@ fn native_pen(pen: &dyn IPen) -> (progpu_native_geometry_query_pen, Vec<f32>) {
         PenLineCap::Flat => PROGPU_NATIVE_STROKE_CAP_FLAT,
         PenLineCap::Round => PROGPU_NATIVE_STROKE_CAP_ROUND,
         PenLineCap::Square => PROGPU_NATIVE_STROKE_CAP_SQUARE,
-    } as u32;
+    };
     // A miter beyond its limit becomes a bevel, as in the other backends.
     let join = match pen.line_join() {
         PenLineJoin::Bevel => PROGPU_NATIVE_STROKE_JOIN_BEVEL,
         PenLineJoin::Miter => PROGPU_NATIVE_STROKE_JOIN_MITER_OR_BEVEL,
         PenLineJoin::Round => PROGPU_NATIVE_STROKE_JOIN_ROUND,
-    } as u32;
+    };
     let (dashes, offset) = match pen.dash_style() {
         Some(style) => (
             style.dashes().unwrap_or_default().iter().map(|value| *value as f32).collect::<Vec<_>>(),
@@ -1018,7 +1649,7 @@ impl PathBuilder {
             // The transport's closed figures return to their start explicitly.
             if figure.segment_count != 0 && (self.current.x != figure.start.x || self.current.y != figure.start.y) {
                 let start = figure.start;
-                self.data.segments.push(segment(PROGPU_NATIVE_PATH_SEGMENT_LINE as u32, self.current, start));
+                self.data.segments.push(segment(PROGPU_NATIVE_PATH_SEGMENT_LINE, self.current, start));
                 self.data.flags.push(SEGMENT_STROKED);
                 self.data.figures.last_mut().unwrap().segment_count += 1;
             }
@@ -1062,7 +1693,7 @@ impl IGeometryContext for PathBuilder {
         let clockwise = sweep_direction == SweepDirection::Clockwise;
         match resolve_arc(self.current, end, size, rotation_angle as f32, is_large_arc, clockwise) {
             Some((center, rx, ry, theta, delta)) => {
-                let mut arc = segment(PROGPU_NATIVE_PATH_SEGMENT_ARC as u32, self.current, end);
+                let mut arc = segment(PROGPU_NATIVE_PATH_SEGMENT_ARC, self.current, end);
                 arc.p2 = center;
                 arc.p3 = progpu_native_point { x: rx, y: ry };
                 arc.pad0 = theta.to_bits();
@@ -1071,7 +1702,7 @@ impl IGeometryContext for PathBuilder {
                 self.push(arc, is_stroked);
             }
             // A degenerate arc (no radius, or coincident ends) is a line.
-            None => self.push(segment(PROGPU_NATIVE_PATH_SEGMENT_LINE as u32, self.current, end), is_stroked),
+            None => self.push(segment(PROGPU_NATIVE_PATH_SEGMENT_LINE, self.current, end), is_stroked),
         }
     }
 
@@ -1080,20 +1711,20 @@ impl IGeometryContext for PathBuilder {
     }
 
     fn cubic_bezier_to(&mut self, control_point1: Point, control_point2: Point, end_point: Point, is_stroked: bool) {
-        let mut value = segment(PROGPU_NATIVE_PATH_SEGMENT_CUBIC as u32, self.current, point(control_point1));
+        let mut value = segment(PROGPU_NATIVE_PATH_SEGMENT_CUBIC, self.current, point(control_point1));
         value.p2 = point(control_point2);
         value.p3 = point(end_point);
         self.push(value, is_stroked);
     }
 
     fn quadratic_bezier_to(&mut self, control_point: Point, end_point: Point, is_stroked: bool) {
-        let mut value = segment(PROGPU_NATIVE_PATH_SEGMENT_QUADRATIC as u32, self.current, point(control_point));
+        let mut value = segment(PROGPU_NATIVE_PATH_SEGMENT_QUADRATIC, self.current, point(control_point));
         value.p2 = point(end_point);
         self.push(value, is_stroked);
     }
 
     fn line_to(&mut self, point_to: Point, is_stroked: bool) {
-        self.push(segment(PROGPU_NATIVE_PATH_SEGMENT_LINE as u32, self.current, point(point_to)), is_stroked);
+        self.push(segment(PROGPU_NATIVE_PATH_SEGMENT_LINE, self.current, point(point_to)), is_stroked);
     }
 
     fn end_figure(&mut self, is_closed: bool) {
@@ -1237,6 +1868,13 @@ pub fn path_data_of(geometry: &dyn IGeometryImpl) -> Option<Arc<PathData>> {
         return Some(value.data.clone());
     }
     geometry.as_any().downcast_ref::<ProGpuTransformedGeometry>().map(|value| value.inner.data.clone())
+}
+
+/// If `geometry` is a `ProGpuTransformedGeometry`, returns its untransformed source data and transform.
+pub(crate) fn transformed_source_of(geometry: &dyn IGeometryImpl) -> Option<(Arc<PathData>, Matrix)> {
+    let tg = geometry.as_any().downcast_ref::<ProGpuTransformedGeometry>()?;
+    let source = path_data_of(tg.source.as_ref())?;
+    Some((source, tg.transform))
 }
 
 fn render_bounds(data: &PathData, bounds: Rect, pen: Option<&dyn IPen>) -> Rect {

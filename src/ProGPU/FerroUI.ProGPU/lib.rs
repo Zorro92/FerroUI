@@ -1,9 +1,10 @@
 //! The ProGPU render backend (docs/porting/progpu-backend.md): the render contracts of the base
 //! library on the native engine of ProGPU, its WGSL shaders and its text stack, on a WebGPU device.
 
+mod aat_morx;
 mod app;
 mod bitmap;
-#[cfg(target_os = "emscripten")]
+#[cfg(any(target_os = "emscripten", test))]
 mod browser_external_objects;
 mod color_glyph;
 mod context;
@@ -25,12 +26,13 @@ mod gl_external_objects;
 mod glyph_run;
 mod gpu;
 mod groups;
+mod image_memory;
 mod layer;
 mod metal_libraries;
 mod notes;
 mod outline_log;
 mod perf;
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "emscripten"))]
 mod pipelined_layer;
 mod platform;
 mod region;
@@ -40,7 +42,7 @@ mod shared_frame;
 mod targets;
 mod text_shaper;
 mod typeface;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", windows, target_os = "android"))]
 mod window_surface;
 
 pub use app::{initialize, initialize_direct_ot_text_shaping, initialize_text_shaping, ProGpuApplicationExtensions};
@@ -77,6 +79,17 @@ mod media_interop_tests;
 mod platform_tests;
 #[cfg(test)]
 mod shaping_edit_tests;
+#[cfg(test)]
+pub(crate) fn skip_or_fail_gpu_test(reason: impl std::fmt::Display) {
+    if matches!(
+        std::env::var("FERROUI_PROGPU_TEST_REQUIRE").ok().as_deref(),
+        Some("1" | "true" | "TRUE" | "yes")
+    ) {
+        panic!("FERROUI_PROGPU_TEST_REQUIRE=1: required GPU test could not run: {reason}");
+    }
+    eprintln!("skipped: {reason}");
+}
+
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

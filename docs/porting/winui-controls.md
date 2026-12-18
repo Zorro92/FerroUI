@@ -50,7 +50,7 @@ The work comes from pull request #286 (branch `feat/winui-gallery-compat`), whic
 | Automation peers of the controls above | `controls/dev/*/*AutomationPeer.cpp` | | New peers in `ferroui_controls::automation::peers`. | W4 to W8 |
 | WinUI XAML importer, `x:Bind` | (FerroUI) | | `ferroui-markup-xaml-winui` (the importer); `x:Bind` is the x:Bind core of `ferroui-markup-xaml` since #525 ([x-bind.md](x-bind.md)). | W9 |
 
-Gallery pages that use existing FerroUI controls (ColorPicker as `ColorView`, FlipView as `Carousel` with `PipsPager`, `ConnectedAnimationService`) add no control.
+Gallery pages that use existing FerroUI controls (FlipView as `Carousel` with `PipsPager`, `ConnectedAnimationService`) add no control. WinUI's inline ColorPicker is FerroUI's `ColorPicker` with `DisplayMode="Inline"` (#1266): the drop down stays the default, and the inline template has WinUI's layout and its `IsMoreButtonVisible`, `IsAlphaSliderVisible` and `IsAlphaTextInputVisible`. WinUI's `Orientation` (vertical by default, the editors beside the spectrum when horizontal) and `PreviousColor` (the preview split between the color and the previous color while it is set) followed in #1449, in the Fluent and the Simple template; the importer maps WinUI's `ColorPicker` to that control.
 
 ## 4. Where WinUI compatibility lives
 
@@ -181,6 +181,7 @@ When one of these fails, the WinUI control is a separate type. The additions (W7
 | `ItemsControl` | `ItemTemplateSelector: Option<Rc<dyn IDataTemplateSelector>>` | `None`: the template of an item is the item template or a data template that matches, as upstream | `ItemsControl.ItemTemplateSelector` |
 | `ContentControl`, `ContentPresenter` | `ContentTemplateSelector: Option<Rc<dyn IDataTemplateSelector>>` | `None`: the template of data content is the content template or a data template that matches, as upstream | `ContentControl.ContentTemplateSelector` |
 | `AutoCompleteBox` | `QuerySubmitted` (routed, bubbling) with `AutoCompleteBoxQuerySubmittedEventArgs` | no handler: nothing changes; Enter is marked handled only when the drop-down is open, as upstream | `AutoSuggestBox.QuerySubmitted` |
+| `TextBox` | `IsSpellCheckEnabled: bool` with the underlines and the proofing items of section 10.15 | `true` (WinUI's default), and no spell checker is registered unless the application asks for one: nothing is checked or drawn | `TextBox.IsSpellCheckEnabled` |
 
 Not added: the WinUI text-changed reason of AutoSuggestBox (AutoCompleteBox's routed `TextChanged` keeps its upstream arguments), the NaN semantics and validation mode of NumberBox, and the header and description of NumberBox (they belong to the layout of the upstream templates).
 
@@ -400,7 +401,7 @@ The crate `ferroui-markup-xaml-winui` (`src/Markup/FerroUI.Markup.Xaml.WinUI`; t
 - **Importer** (`importer/`): `migrate_winui_xaml(xaml, &WinUIXamlOptions)` rewrites a WinUI document into FerroUI's XAML.
   - The edits are namespace-aware, keep the byte ranges of the original, and never reserialize the document (roxmltree).
   - The WinUI namespaces map to FerroUI's (`Microsoft.UI.Xaml.Controls` to `FerroUI.Controls`, `Microsoft.UI.Xaml.Navigation` to `FerroUI.Navigation`, and so on).
-  - Audited type and member mappings with a diagnostic replace the rest, such as WinUI's inline `ColorPicker` adapted to `ColorView`.
+  - Audited type and member mappings with a diagnostic replace the rest, such as WinUI's `ColorPicker`, which becomes FerroUI's `ColorPicker` with `DisplayMode="Inline"`, the `#AARRGGBB` hex input and WinUI's default of no alpha editors, with `IsAlphaEnabled` as `IsAlphaVisible` (#1449). An explicit type mapping can still name `ColorView`.
   - A `Grid`, `StackPanel` or `RelativePanel` with `BorderThickness`, `BorderBrush`, `CornerRadius` or `Padding`, which the FerroUI panels do not have, is wrapped in a `Border` that takes them, with the background and the members that place the panel in its parent; the panel keeps its name and its other members (`WXAML2007`). A root with `x:Class` and the property element form are reported (`WXAML1013`).
   - What has no implementation is reported, not hidden, with the codes `WXAML0001` to `WXAML2007` and the source span of the original (`WinUIXamlMigration`, `WinUIXamlDiagnostic`).
 - **Loading** (`load.rs`): `load_winui`, `parse_winui` and `parse_winui_as` migrate the document, then load it with the run-time loader. A fresh root is loaded inside `xaml_error_scope::with_xaml_errors` (W2), so a deferred resource error comes back as `Err` (without unwinding, so with `panic = "abort"` too). The entry points register the crate's types. A build-time compiler is fed the same migrated document.
@@ -495,13 +496,68 @@ Phase G2 ports the WinUI controls the pending pages need, one control (or one sm
 | PagerControl | 3 of 3 | ported | `Pages/PagerControl.xaml` (no code-behind upstream) | `feedback_samples_tests.rs` |
 | PersonPicture | 1 of 1 | ported | `feedback_samples.rs` | `feedback_samples_tests.rs` |
 
+#### G3: notifications, badges and jump lists (#418)
+
+The AppNotification page shows its notifications through FerroUI's `AppNotificationManager` (#1276, below), which the notification center of the system serves where the gallery's platform service can serve the app; elsewhere they are cards of the window's notification manager. The BadgeNotificationManager page sets the badge of the app's icon through FerroUI's `BadgeNotificationManager` (#1276, below) where the gallery's platform service can serve the app, and an `InfoBadge` on a preview of the app's icon shows the badge on the page in any case. The JumpList page saves the app's jump list through FerroUI's `JumpList` (#1276, below), which the platform shows where it shows the shortcuts of an app. Nothing in the tests reaches the system: the tests of the notifications, the badge and the jump list use test doubles of the services.
+
+The notifications of the operating system are an opt-in platform service, as the spell checker is. `ferroui_base::platform::notifications` has the model with the names of the app notifications of the Windows App SDK (`AppNotificationBuilder`, `AppNotification` with its `payload()` XML, `AppNotificationButton`, `AppNotificationComboBox`, `AppNotificationProgressBar`, `AppNotificationSoundEvent`, `AppNotificationScenario`), `AppNotificationManager` (`is_supported`, `register`, `show`, the `remove_*` calls and `notification_invoked`) and the contract of the platforms, `IAppNotificationManagerImpl`, which lives in the locator. Nothing registers a service unless the application calls `use_platform_app_notifications()` of its platform (`AppBuilderDesktopExtensions`, `IosApplicationExtensions`, `AndroidApplicationExtensions`, `BrowserAppBuilder`), so an application that shows no notification links none of them; without one, `is_supported()` is `false`.
+
+| Platform | Service | Shown | Not shown | `is_supported()` |
+|---|---|---|---|---|
+| Windows | `Win32AppNotificationManager`: toast notifications from the XML of `payload()` | texts, attribution, images Windows can load (`file:`, `http(s):`, `ms-appx:`), progress bar, inputs, buttons, sound, scenario; clicks while the app runs | the values of the inputs on activation; the activation of an app that is not running | Windows 10 and later, with the application user model id the process set (an unpackaged app sets and registers one) |
+| macOS | `MacOSAppNotificationManager`: `UNUserNotificationCenter` | title, attribution as the subtitle, body, buttons (actions of a category; with a text box the first button is a text input action), group as the thread, sound; clicks with the text entered | images (the framework moves an attached file), combo boxes, progress bar | an app in a bundle |
+| iOS | `IosAppNotificationManager`: `UNUserNotificationCenter` | as macOS | as macOS | yes |
+| Linux | `DBusAppNotificationManager` (`ferroui-freedesktop`): `org.freedesktop.Notifications` | summary, body with attribution and status, buttons as actions, sound name, progress (`value`), `file:` images, urgency; clicks | inputs | a session bus |
+| Android | `AndroidAppNotificationManager`: `NotificationManager` and the channel of the app (`NotificationHelper.java`) | title, body, buttons as actions, progress bar, silence | inputs, images; reading the arguments of the launch intent (`NotificationInvoked`) | yes (the app declares `POST_NOTIFICATIONS`; `register` asks for it on Android 13 and later) |
+| Browser | `BrowserAppNotificationManager`: the Notification API | title, body, `http(s):` and `data:` icon and image, tag, silence, time stamp; clicks | buttons and inputs (they need a service worker) | a page with the Notification API that the user did not deny |
+
+The badge of the app's icon is an opt-in platform service in the same way. `BadgeNotificationManager` has the names of the badge notifications of the Windows App SDK: `current()` (`Current`), `set_badge_as_count`, `set_badge_as_glyph` with a `BadgeNotificationGlyph` (its thirteen values, `VALUES`, and `badge_value()`, the value of the badge XML of Windows), `clear_badge` and `is_supported`; a count of 0 and the glyph `None` clear the badge. The platforms implement `IBadgeNotificationManagerImpl` (`is_supported`, `set_count`, `set_glyph`, `clear`), which lives in the locator; nothing registers one unless the application calls `use_platform_badge_notifications()` of its platform (`AppBuilderDesktopExtensions`, `IosApplicationExtensions`, `BrowserAppBuilder`). Android has no such call: its launchers draw a badge from the app's notifications.
+
+| Platform | Service | Count | Glyph | `is_supported()` |
+|---|---|---|---|---|
+| Windows | `Win32BadgeNotificationManager`: `BadgeUpdateManager.CreateBadgeUpdaterForApplication` with the badge XML (`<badge value="5"/>`) | the number on the taskbar button and the Start tile, 99+ above 99 | the glyph of Windows | Windows 10 and later, a process with a package identity (MSIX or a sparse package); the overlay icon of the taskbar button, which an app without one could show, is not set |
+| macOS | `MacOSBadgeNotificationManager`: the badge label of `NSApp.dockTile` (AppKit, linked already) | the number | a text symbol of the same meaning | yes (an app that is not in the Dock shows no badge) |
+| iOS | `IosBadgeNotificationManager`: `setBadgeCount:` of `UNUserNotificationCenter` (iOS 16 and later; `applicationIconBadgeNumber` before), the framework opened on first use | the number, once the user allowed it (the first badge asks with the options of the notification service) | no badge: the badge of iOS is a number | an app in a bundle |
+| Browser | `BrowserBadgeNotificationManager`: the Badging API (`navigator.setAppBadge`, `clearAppBadge`) | the number on the icon of an installed web app | the flag badge (`setAppBadge()` without a number) | a page whose navigator has the Badging API |
+| Android | none | | | no |
+| Linux | none (some docks read the count of the `com.canonical.Unity.LauncherEntry` signal, which is not sent) | | | no |
+
+The jump list of the app is an opt-in platform service in the same way. `ferroui_base::platform::jump_list` has the names of the jump lists of WinUI: `JumpList` (`is_supported`, `load_current`, `items`, `system_group_kind`, `save`, and `item_invoked` with `JumpListItemInvokedEventArgs`), `JumpListItem` (`create_with_arguments`, `create_separator`, `kind`, `arguments`, `display_name`, `description`, `group_name`), `JumpListItemKind` and `JumpListSystemGroupKind`. `groups()` orders the list as the platforms show it: each group in the order of its first item, then the tasks. `load_current` returns the list the app saved last in the run, as the platforms keep an app's shortcuts but do not all give them back. The platforms implement `IJumpListImpl` (`is_supported`, `save`) and report the item the user chose with `JumpList::raise_item_invoked`. An item chosen before a handler is subscribed (the one that started the app) is kept for the first handler. Nothing registers a service unless the application calls `use_platform_jump_list()` of its platform (`AppBuilderDesktopExtensions`, `IosApplicationExtensions`, `AndroidApplicationExtensions`).
+
+| Platform | Service | Groups | Description | Chosen item | `is_supported()` |
+|---|---|---|---|---|---|
+| Windows | `Win32JumpList`: the custom destination list of the shell (`ICustomDestinationList`); an item is a shell link to the executable with the item's arguments, its title the display name | a category for each group, the tasks as the user tasks; separators among the tasks; the items the user removed are left out of the categories; the known category of frequent or recent files for `SystemGroupKind` | the tool tip | starts the app with the arguments on its command line | Windows 7 and later, where the shell creates the destination list |
+| macOS | `MacOSJumpList`: the dock menu of the application (`NativeDock.Menu`), which replaces a dock menu the app set | each group below a disabled header, the tasks after a separator; separators | the tool tip | reported while the app runs | an application |
+| Android | `AndroidJumpList`: the dynamic shortcuts of the launcher (`ShortcutManager`, `ShortcutHelper.java`) | flattened in the order of `groups()`, separators left out; as many as the launcher shows | the long label | the launch intent's extra, reported while the app runs and when it starts the app | a shortcut manager |
+| iOS | `IosJumpList`: the dynamic quick actions of the home screen icon (`UIApplication.shortcutItems`) | flattened, separators left out; the first four are shown | the subtitle | the scene delegate's action, or the connection options when it starts the app | yes |
+| Linux | none: the actions of a desktop entry are static | | | | no |
+| Browser | none: the shortcuts of a web app manifest are static | | | | no |
+
+| Page | Examples | State | Rust | Tests |
+|---|---:|---|---|---|
+| AppNotification | 5 of 5; the notification center of the system where the platform's service serves the app, else cards in the window | ported | `notification_samples.rs` | `notification_samples_tests.rs` |
+| BadgeNotificationManager | 2 of 2; the badge of the app's icon where the platform's badge service serves the app, and a preview of the icon on the page | ported | `notification_samples.rs` | `notification_samples_tests.rs` |
+| JumpList | 2 of 2; the jump list where the platform has one (Windows, macOS, Android, iOS) | ported | `notification_samples.rs` | `notification_samples_tests.rs` |
+
+| WinUI Gallery | Port | Why |
+|---|---|---|
+| `AppNotificationBuilder` and `AppNotificationManager.Default.Show`. | FerroUI's `AppNotificationBuilder` with the source's calls and `AppNotificationManager::show`; the gallery calls `use_platform_app_notifications()` and registers once before its first notification. Where the service cannot serve the app, the notification is a card that the window's `WindowNotificationManager` shows in the bottom right corner (`NotificationCard`, the InfoBar of the WinUI theme): the texts, the circular logo, the hero image and attribution, the time stamp, the ComboBox, TextBox and button inputs and the progress bar. A card with inputs stays until it is closed or submitted. | What each platform shows is in the table above. |
+| `SetAudioEvent` with an `AppNotificationSoundEvent`. | The sound of the event on Windows, the sound theme's name of it on Linux, the default sound on Apple platforms; a card names its sound event and plays no sound. | The sound events are sounds of Windows. |
+| The InfoBar about Do Not Disturb and the notification center. | An InfoBar about Do Not Disturb and the notification center where the system shows the notifications, and one that says that the cards are shown in the window elsewhere. | The cards are not the system's notifications. |
+| `BadgeNotificationManager.Current` with `SetBadgeAsCount`, `SetBadgeAsGlyph` and `ClearBadge`. | FerroUI's `BadgeNotificationManager::current()` with the same calls; the gallery calls `use_platform_badge_notifications()`. The badge the page set is also kept by the gallery and shown by an `InfoBadge` on a preview of the app's icon beside each example's buttons; there a glyph is a Segoe Fluent Icons glyph of the same meaning, and the glyph `None` and a count of 0 show no badge. | What each platform shows is in the badge table above; the preview shows the badge where the system does not. |
+| `JumpList.LoadCurrentAsync`, `SaveAsync` and `JumpListItem`. | FerroUI's `JumpList::load_current`, `save` and `JumpListItem` with the source's calls; the gallery calls `use_platform_jump_list()`, and the handlers return where `JumpList::is_supported()` is false, as the source's do for an app without a package. An item chosen while the app runs reports its arguments on the page (`JumpList::item_invoked`). | What each platform shows is in the jump list table above. |
+| The `Logo` of the jump list items (`AppList.targetsize-48.png`). | Not set: `JumpListItem` has no logo, and the items show the app's icon. | The gallery's assets have no such image. |
+| The InfoBars about the packaged mode (MSIX) of BadgeNotificationManager and JumpList. | InfoBars that say where the badge and the jump list are shown: on the BadgeNotificationManager page one for the badge of the system and one for the preview only, as `BadgeNotificationManager::is_supported()` says. | A FerroUI app is packaged or not by its author; the badge of Windows needs a package identity. |
+
+Per platform: the notifications go to the notification center of each system as the table above says; the cards of the window, where there is no service, are drawn by each backend's GPU renderer. The badge of the app's icon goes to the system as the badge table above says (the badge of a packaged app on Windows, the Dock tile on macOS, the badge count on iOS, the Badging API of an installed web app); Android badges are drawn by the launcher from the app's notifications, and Linux has no common badge service, so there only the preview shows it; the preview is drawn by each backend's GPU renderer. The jump list goes to the system as the jump list table above says (the jump list of the taskbar button on Windows, the dock menu on macOS, the dynamic shortcuts on Android, the quick actions on iOS); Linux (the actions of a desktop entry) and the browser (the shortcuts of a web app manifest) have only static lists, so `JumpList::is_supported()` is false there and the page's InfoBar says so. Nothing on the page is drawn by the jump list service: the page is ordinary controls on each backend's GPU renderer.
+
 #### G4: the partial pages (#418)
 
 Phase G4 completes the pages that had native examples for a reviewed subset only: each catalog example of the source page gets its native adaptation with the handlers of the page's code behind in Rust and the source's x:Bind, as for G1. Where the source's x:Bind path is one the x:Bind core does not compile, the page records the binding it uses instead: `IsChecked.Value.Equals(x:False)` (there is no member `Value` on a nullable boolean) is the OneWay x:Bind of `IsChecked` with the `BoolConverters.Not` converter, and a cast to a number (`(x:Int32)Slider.Value`, a type test on the core) is the path without the cast, which the binding converts. A button that opens another page of the gallery, as the source's `App.MainWindow.Navigate`, is listed in `examples::GALLERY_LINKS` and wired by the gallery. A container FerroUI does not have is composed from one it has and recorded in the page's notes: GridView and VariableSizedWrapGrid of the SplitButton flyouts are a UniformGrid of buttons, as on the RichEditBox page. An x:Bind of a static member of a .NET type (`sys:DateTime.Now.TimeOfDay`), which the core does not compile, is the value set once in Rust, as that OneTime binding. A `KeyboardAccelerator` is the `HotKey` of the button, the key gesture FerroUI's buttons invoke. WinUI's `CharacterSpacing`, in thousandths of an em, is FerroUI's `LetterSpacing` in pixels: the value times the font size over 1000 (200 at 24 is 4.8). WinUI's ListView is FerroUI's ListBox: Multiple is Multiple with Toggle (a click toggles an item), Extended is Multiple, and None, which FerroUI's SelectionMode does not have, is a class of the page whose items are not selected, hit or focused. WinUI's TreeViewNodes are TreeViewItems with the node's content as the Header, and an item template that is a TreeViewItem with the x:Bind of its children is a hierarchical data template (`FuncTreeDataTemplate`). A `DataTemplateSelector` is a `DataTemplateSelector` subclass set as the selector property of the control where the control has one (section 10.18), and otherwise a pair of data templates that match the items, which an items control picks from its `DataTemplates`. As for the ItemsRepeater page, a template of a code-behind model binds with `{Binding}` over the markup types of the sample module. A page's `VisualStateManager` states whose setters change one element are classes of that element with the setters as styles, set by the handlers that call `GoToState`. WinUI's `ScrollMode` of an axis, which FerroUI's ScrollViewer does not have, is the bar's visibility: Disabled turns the axis's scrolling off. The `X1`, `Y1`, `X2` and `Y2` of a WinUI Line are FerroUI's `StartPoint` and `EndPoint`, set by the sample from the coordinates. An image of a page's `ThemeDictionaries` is set by the sample for the page's theme and again when the theme changes. A brush's `MappingMode` is the unit of its points and radii. A custom control of a page (CustomUserControls) is a Rust class with styled properties whose default style is a control theme of the page; the sample creates it in its host, since a native page has no XAML namespace of its own types. `SetThemeResourceBinding` is a resource observable of the element bound to the property, and a Color resource set as a brush is the Color of a SolidColorBrush. A keyed `Style` based on a control's default style is the style of a class that the control applies with `Classes`, and an implicit `Style` of a type is the style of that type's selector in the panel's `Styles`. A ToolTip's own `Placement`, `VerticalOffset` and `HorizontalOffset` are the attached `ToolTip` properties of its element, and a `PlacementRect` that is the element's bounds is the element as the target of the placement. A native page has no `x:Class`: an x:Bind of the page's own members (a property, a function, a view model) is the code behind in Rust, and a view model is the page's `DataContext`, read with `{Binding}` over a markup type.
 
 | Page | Examples | State | Rust | Tests |
 |---|---:|---|---|---|
-| AccessibilityColorContrast | the page (no catalog example): partial, no WinUI ColorPicker (a ColorView) | partial | `accessibility_samples.rs`, `contrast.rs` | `tests.rs` |
+| AccessibilityColorContrast | the page (no catalog example): ported, the flyouts hold the inline ColorPicker (#1266) | ported | `accessibility_samples.rs`, `contrast.rs` | `tests.rs` |
 | AccessibilityKeyboard | 5 ported, 1 partial: no accelerator tooltips | partial | `accessibility_samples.rs` | `accessibility_samples_tests.rs` |
 | AccessibilityScreenReader | 9 ported, 2 partial: no FullDescription (HelpText), no Custom landmark or LocalizedLandmarkType, no TextBox Header (LabeledBy) | partial | `accessibility_samples.rs` | `accessibility_samples_tests.rs` |
 | WebView2 | 1 partial: the native control, engines not yet validated on each platform (#555) | partial | `examples.rs` | `tests.rs` |
@@ -528,7 +584,7 @@ Phase G4 completes the pages that had native examples for a reviewed subset only
 | StackPanel | 1 of 1 | ported | `layout_samples.rs` | `layout_samples_tests.rs` |
 | RelativePanel | 1 of 1 | ported | `Pages/RelativePanel.xaml` (no code-behind upstream) | `layout_samples_tests.rs` |
 | TextBlock | 5 of 5; the selectable text is a `SelectableTextBlock` with `IsTextSelectionEnabled` | ported | `Pages/TextBlock.xaml` (no code-behind upstream) | `text_input_samples_tests.rs` |
-| TextBox | 3 ported, 1 partial: no IsSpellCheckEnabled | partial | `Pages/TextBox.xaml` (no code-behind upstream) | `text_input_samples_tests.rs` |
+| TextBox | 4 ported: the multi-line box checks its spelling (section 10.15) | ported | `Pages/TextBox.xaml` (no code-behind upstream) | `text_input_samples_tests.rs` |
 | PasswordBox | 3 partial: no PasswordBox (a TextBox with a PasswordChar) | partial | `input_samples.rs` | `tests.rs`, `text_input_samples_tests.rs` |
 | NumberBox | 3 of 3 | ported | `text_input_samples.rs` | `text_input_samples_tests.rs` |
 | ProgressBar | 1 ported, 1 partial: no ShowPaused or ShowError | partial | `status_samples.rs` | `status_samples_tests.rs` |
@@ -576,6 +632,7 @@ Phase G4 completes the pages that had native examples for a reviewed subset only
 | ProgressRing | 2 of 2 | ported | `feedback_samples.rs` | `feedback_samples_tests.rs`, `x_bind_tests.rs` |
 | RatingControl | 2 of 2 | ported | `feedback_samples.rs` | `feedback_samples_tests.rs`, `x_bind_tests.rs` |
 | ToolTip | 3 of 3 | ported | `status_samples.rs` (no code-behind upstream) | `status_samples_tests.rs` |
+| VariableSizedWrapGrid | 1 of 1 | ported | `layout_samples.rs` | `layout_samples_tests.rs` |
 | Viewbox | 1 of 1 | ported | `layout_samples.rs` | `layout_samples_tests.rs`, `x_bind_tests.rs` |
 | WrapPanel | 1 ported, 1 partial: no ItemsStretch (and no Padding: the host Border's) | partial | `layout_samples.rs` | `layout_samples_tests.rs` |
 | TabView | 7 ported, 3 pending: no TabItemsSource example, no BitmapIconSource, no windowing (tear-out) | partial | `tab_view_samples.rs` | `tab_view_samples_tests.rs`, `src/Markup/FerroUI.Markup.Xaml.WinUI/compiled_tests.rs` |
@@ -709,6 +766,47 @@ of the calendar (`calendar/calendar_system.rs`); the dates stay `DateTime` value
 | `IsGroupLabelVisible` (false by default) shows the abbreviated month name on the first day of each month (`CalendarViewGeneratorMonthViewHost::UpdateLabel`); the chrome creates the label text block the first time it is needed (`CalendarViewBaseItemChrome::UpdateLabelText`). | `Calendar.IsGroupLabelVisible`: the calendar gives the first day of each month of the month view the name of its calendar system (`month_abbreviation`, the name of the year view) and the `:grouplabel` pseudo-class. The theme style of that pseudo-class sets a template with the text block `PART_GroupLabel` (in the WinUI, macOS and Material themes 8 px with the margin 0,2,0,0 from `CalendarViewFirstOfMonthLabelFontSize` and `CalendarViewFirstOfMonthLabelMargin`, centred at the top, in the foreground of the day; the same in Fluent; above the day in Simple, whose cells are too small to draw over the day). | A style cannot add an element on demand; only the labelled days swap their template, so a calendar without labels formats no name and creates no element. |
 | `IsGroupLabelVisible` also labels the first month of each year in the scrolling year view with the year (`CalendarViewGeneratorYearViewHost::UpdateLabel`, `FirstOfYearDecadeLabel*`); the decade view has no label. | Not shown. | FerroUI's year view shows the months of one year under a header with that year, so the label would repeat the header (CLB-5 of the theme deviations). |
 
+### 10.15 TextBox spell checking (#1261)
+
+`src/FerroUI.Base/platform/i_spell_checker.rs` (the contract), `src/FerroUI.Controls/text_box_spell_check.rs`
+(the checks, the edits that keep the underlines, the proofing items) and the underlines of
+`presenters/text_presenter.rs`; the checkers of the platforms are `MacOSSpellChecker`
+(`ferroui-native`, `NSSpellChecker`), `Win32SpellChecker` (`ferroui-win32`, the spell checking API
+of Windows: `ISpellCheckerFactory`, `win32_com/spellcheck.idl`), `IosSpellChecker`
+(`ferroui-ios`, `UITextChecker`) and `AndroidSpellChecker` (`ferroui-android`, a
+`SpellCheckerSession` of the text services through the Java class `SpellCheckerHelper`). Tests:
+`text_box_spell_check_tests` (`ferroui-controls`, with a checker of the tests),
+`tests/spell_checker.rs` of `ferroui-native` (AppKit on the main thread), `spell_checker_tests`
+of `ferroui-android` (the reading of the session's results, on the host),
+`text_box_examples_keep_the_source_properties` (gallery).
+
+An application asks for the checker of its platform with `use_platform_spell_checker()` of
+`AppBuilderDesktopExtensions` (macOS, Windows), of `IosApplicationExtensions` or of
+`AndroidApplicationExtensions`, or registers any `ISpellChecker` with
+`ferroui_base::platform::register_spell_checker`; nothing registers one by default, so an
+application that does not check spelling links no checker and starts as before (on Android the
+Java class of the session is not even looked up). `ferroui_base::platform::spell_checker()` is
+`None` where spell checking is not available.
+
+Android's session answers asynchronously: `getSentenceSuggestions` sends the text with a sequence
+number, and the result arrives on the looper of the UI thread, which completes the check it
+answers (a check the session never answers has no result, as the contract allows). The
+suggestions of a misspelled word come with the result (five per word, as the text views of the
+system ask for) and are kept for the menu, which asks for them without waiting. One session per
+language; the language of the settings of the spell checker when it has no dictionary for the
+box's language. Where the user turned the spell checker off, the session is not opened and
+nothing is checked (asked again by the next check).
+
+| WinUI | FerroUI | Why |
+|---|---|---|
+| RichEdit checks the spelling through the text services of Windows while the text changes. | The text box checks its committed text through the registered checker at the background priority of the dispatcher after a change (the changes before it runs make one check); an edit keeps the underlines of the words it does not touch, moved, until the result arrives; the word the caret ends while the box has the focus is not underlined (it is still being typed). The language is `TextElement.Language` (a checker without that language uses the language of the user's settings). | The checkers of the platforms are services of their own; the result of a check is for the text it was asked for. |
+| Spell checking is on by default (`m_isSpellCheckEnabled = true`), off for the input scope `PersonalFullName`. | `true`; never for a password box (a `PasswordChar`) or a read-only box. | FerroUI's TextBox has no input scope of its own; a password is never sent to a checker. |
+| RichEdit draws the red wavy underline. | The presenter strokes one wavy line (period 4, amplitude 1, the red `#E81123`) under the rectangles of the misspelled words through the drawing context: the GPU path of every backend. A word the pre-edit text of an input method splits is not underlined while it is there. | The underline is part of the presenter's drawing. |
+| `ProofingMenuFlyout`: up to three suggestions, a separator, "Add to dictionary" and "Ignore", opened from the proofing button of `TextCommandBarFlyout`. | The same items at the top of the text box's context menu flyout (a `MenuFlyout`), followed by a separator, while it is open for a misspelled word at the pointer (or at the caret, for the keyboard); they are removed when it closes. No `ProofingMenuFlyout` property. The strings are the theme strings `StringTextFlyoutAddToDictionaryText` and `StringTextFlyoutIgnoreText`, or their English text. | FerroUI's themes have no command bar flyout (section 5.1); the menu flyout of the theme is shared by the text boxes, so the items are added for one opening. |
+| "Ignore" ignores the word in the text services of Windows; "Add to dictionary" adds it to the user's dictionary. | `ISpellChecker::ignore_word` (for the session: the spell document of `NSSpellChecker`, the `ISpellChecker` of Windows, the `UITextChecker`; on Android the checker leaves the word out of the results itself) and `add_to_dictionary` (`learnWord`, `ISpellChecker::Add`, `UITextChecker.learnWord`; on Android the word is ignored and the dialog of the settings that adds a word to the user's dictionary opens, `USER_DICTIONARY_INSERT`, as for the text views of the system). | The services of the platforms; an Android application cannot write the user's dictionary itself, and its session has no ignored words. |
+| Repeated words ("Delete repeated word") and autocorrection ("Stop correcting"). | Not ported: the checkers report misspelled words only (Windows' repeated words are left out). | The other platforms do not report them. |
+| Every platform of WinUI is Windows. | No checker on Linux (X11 has no spell checking service; a library such as Enchant is not a service of the platform) and in the browser (the DOM checks only the elements it shows, and FerroUI draws its text itself). There `spell_checker()` is `None` and a text box checks nothing. | Where the platform has no checker, spell checking is not available. |
+
 ### 10.16 XamlUICommand and StandardUICommand (#1270)
 
 `src/FerroUI.Controls/ui_command/`: `XamlUICommand`, `ExecuteRequestedEventArgs` and
@@ -809,6 +907,27 @@ The WinUI Gallery's NavigationView page sets `MenuItemTemplateSelector` to a
 `a_template_selector_selects_by_item_and_by_container_in_both_back_ends` of
 `ferroui-markup-xaml-tests`, which loads a selector subclass of markup by the run-time loader
 and by the compiled (Rust) form of the document.
+
+### 10.19 VariableSizedWrapGrid (#1271)
+
+`src/FerroUI.Controls/variable_sized_wrap_grid/` (`VariableSizedWrapGrid` and its occupancy map),
+from `dxaml/xcp/dxaml/lib/VariableSizedWrapGrid_Partial.cpp` and
+`VariableSizedWrapGrid_OccupancyMap.cpp`, with `WrapGrid::ComputeAlignmentOffsets` of
+`WrapGrid_Partial.cpp`. The tests are WinUI's integration tests
+(`dxaml/test/native/external/controls/variablesizedwrapgrid`: the horizontal and vertical
+wrapping and the row and column spans of eight items in a 300 by 300 panel), the layout of the
+gallery example, the children alignments, a tile longer than a line and the arrow-key
+navigation over the map. The panel has no template, so it is the same in every theme; the
+gallery page and a ControlCatalog page (`VariableSizedWrapGridPage`) use it.
+
+| WinUI | FerroUI | Why |
+|---|---|---|
+| The occupancy map allocates its columns in blocks of 50 (`OccupancyBlock`) as the fill reaches them. | Each column of cells is allocated when an element is first written to it; a column never written reads as free. | The same cells with one allocation per used column. |
+| The cells of a line are `available / cell` (or the tiles' cells along the line when it is infinite), so a zero cell size gives an unbounded cast. | The cells of a line are also capped by the tiles' cells along the line. | Every child fits in that many cells, so no placement changes, and the map stays bounded. |
+| `ComputeHorizontalAndVerticalAlignment` reads `Orientation` after it decides which counts go with which axis, so it uses the counts of a vertical grid in both orientations; the arrange step counts the justification lines by child index. | The same. | The same layout as WinUI. |
+| The children the map could not place (the panel is full) are not arranged. | The same: a child that never fitted is not shown. | |
+| `ISupportsKeyNavigationAction` / `GetTargetIndexFromNavigationAction` give the selector the arrow-key targets over the map; Next and Previous are left to the selector. | `INavigableContainer`: the arrow keys and First and Last over the map of the last measure, Next and Previous by the order of the children; the panel registers itself as a navigable container when its class is first used. | FerroUI's directional navigation of panels. |
+| `LogicalOrientation` and `PhysicalOrientation` of the items host. | Left out. | FerroUI's items hosts have no such properties. |
 
 ### 10.20 SemanticZoom (#1271)
 

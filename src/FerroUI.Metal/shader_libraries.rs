@@ -79,17 +79,21 @@ fn read_given() {
     if !UNREAD.load(Ordering::Acquire) {
         return;
     }
-    // Hold the libraries write lock while draining `GIVEN` and before clearing `UNREAD` so
-    // parallel precompilation threads never observe `UNREAD == false` with an unpopulated map.
+    // Hold the libraries write lock while draining `GIVEN` and clear `UNREAD` while still holding
+    // `GIVEN` so concurrent `register_metal_libraries()` calls can never have `UNREAD = true`
+    // clobbered after `GIVEN` unlocks.
     let mut map = libraries().write().unwrap_or_else(PoisonError::into_inner);
     let mut tables = Vec::new();
-    tables.append(&mut GIVEN.lock().unwrap_or_else(PoisonError::into_inner));
+    {
+        let mut given = GIVEN.lock().unwrap_or_else(PoisonError::into_inner);
+        tables.append(&mut given);
+        UNREAD.store(false, Ordering::Release);
+    }
     for table in tables {
         for entry in unpacked(table).map(parse_entries).unwrap_or_default() {
             map.insert(entry.key, (entry.text_length, entry.bytes));
         }
     }
-    UNREAD.store(false, Ordering::Release);
 }
 
 fn record_folder() -> Option<&'static PathBuf> {
@@ -227,7 +231,8 @@ pub(crate) mod compression {
 /// Registers an `FML1`, `FML2`, or `FMZ1` table of precompiled Metal shader libraries for all
 /// Metal-backed renderers in this process.
 pub fn register_metal_libraries(table: &'static [u8]) {
-    GIVEN.lock().unwrap_or_else(PoisonError::into_inner).push(table);
+    let mut given = GIVEN.lock().unwrap_or_else(PoisonError::into_inner);
+    given.push(table);
     UNREAD.store(true, Ordering::Release);
 }
 
@@ -324,20 +329,28 @@ unsafe extern "C" {
 
 /// Installs the AOT Metal shader library interceptor on the concrete Objective-C class of
 /// `device` (a live `id<MTLDevice>`) when any table or recording folder is active.
+///
+/// # Safety
+///
+/// `device` must be null or a live `id<MTLDevice>`.
 #[cfg(target_vendor = "apple")]
-pub fn install_metal_libraries(device: *mut c_void) -> bool {
+pub unsafe fn install_metal_libraries(device: *mut c_void) -> bool {
     if device.is_null() || !wanted() {
         return false;
     }
     // Unpack any registered `.fmz` tables up front before parallel shader compilation begins.
     read_given();
-    // SAFETY: `device` is a live `id<MTLDevice>`; the interceptor fronts its class method once.
+    // SAFETY: the caller passes a live `id<MTLDevice>`; the interceptor fronts its class method once.
     unsafe { ferroui_metal_shader_libraries_install(device) }
 }
 
 /// No-op on non-Apple platforms.
+///
+/// # Safety
+///
+/// Nothing to uphold; `unsafe` for the same signature as on Apple platforms.
 #[cfg(not(target_vendor = "apple"))]
-pub fn install_metal_libraries(_device: *mut c_void) -> bool {
+pub unsafe fn install_metal_libraries(_device: *mut c_void) -> bool {
     false
 }
 
