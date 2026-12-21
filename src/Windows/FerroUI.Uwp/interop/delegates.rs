@@ -66,6 +66,13 @@ delegate!(
 );
 
 delegate!(
+    /// `TypedEventHandler<CoreDispatcher, AcceleratorKeyEventArgs>`: `AcceleratorKeyActivated`.
+    accelerator_key_handler, TypedEventHandlerCoreDispatcherAcceleratorKeyEventArgs,
+    TypedEventHandlerCoreDispatcherAcceleratorKeyEventArgsImpl,
+    (sender: Option<&ICoreDispatcher>, args: Option<&IAcceleratorKeyEventArgs>)
+);
+
+delegate!(
     /// `TypedEventHandler<CoreWindow, WindowSizeChangedEventArgs>`: `SizeChanged`.
     size_changed_handler, TypedEventHandlerCoreWindowWindowSizeChangedEventArgs,
     TypedEventHandlerCoreWindowWindowSizeChangedEventArgsImpl,

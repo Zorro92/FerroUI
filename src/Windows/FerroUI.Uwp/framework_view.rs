@@ -62,7 +62,7 @@ mod imp {
     use crate::interop::win_rt::{borrowed_string, factory, flag, to_abi, AgileComPtr};
     use crate::interop::*;
     use crate::process_end::{end_process, FAILURE_EXIT_CODE};
-    use crate::uwp_input::{self, KeyOutcome};
+    use crate::uwp_input::{self, KeyOutcome, WindowKey};
     use crate::uwp_log;
     use crate::uwp_platform::{initialize_platform, UwpLifetime};
     use ferroui_base::Ref;
@@ -650,7 +650,9 @@ mod imp {
                 "CoreWindow.KeyDown",
                 &*window,
                 window.add_key_down(Some(&key_event_handler(|_, args| {
-                    with_host(|host| host.on_key(true, args));
+                    if let Some(Ok(key)) = args.map(WindowKey::from_key_event) {
+                        with_host(|host| host.on_key(true, &key));
+                    }
                 })))?,
                 ICoreWindow::remove_key_down,
             );
@@ -658,10 +660,13 @@ mod imp {
                 "CoreWindow.KeyUp",
                 &*window,
                 window.add_key_up(Some(&key_event_handler(|_, args| {
-                    with_host(|host| host.on_key(false, args));
+                    if let Some(Ok(key)) = args.map(WindowKey::from_key_event) {
+                        with_host(|host| host.on_key(false, &key));
+                    }
                 })))?,
                 ICoreWindow::remove_key_up,
             );
+            self.subscribe_system_keys(&window);
 
             let display = self.display_information.borrow().clone();
             if let Some(display) = display {
@@ -881,39 +886,66 @@ mod imp {
             }
         }
 
-        fn on_key(&self, down: bool, args: Option<&IKeyEventArgs>) {
+        /// Alt, the keys pressed with it and F10, which the window does not
+        /// raise as `KeyDown`. Without them the application only lacks these
+        /// keys, so a failure is logged and the start goes on.
+        fn subscribe_system_keys(&self, window: &ICoreWindow) {
+            let subscribed = (|| {
+                let dispatcher = window.dispatcher()?.ok_or(HResult::POINTER)?;
+                let keys = dispatcher.cast::<ICoreAcceleratorKeys>()?;
+                let token = keys.add_accelerator_key_activated(Some(&accelerator_key_handler(
+                    |_, args| {
+                        let Some(args) = args else { return };
+                        let Some(down) = args
+                            .event_type()
+                            .ok()
+                            .and_then(uwp_input::system_key_is_down)
+                        else {
+                            return;
+                        };
+                        if let Ok(key) = WindowKey::from_accelerator_key(args) {
+                            with_host(|host| host.on_key(down, &key));
+                        }
+                    },
+                )))?;
+                self.track_subscription(
+                    "CoreDispatcher.AcceleratorKeyActivated",
+                    &*keys,
+                    token,
+                    ICoreAcceleratorKeys::remove_accelerator_key_activated,
+                );
+                Ok::<(), HResult>(())
+            })();
+            if let Err(error) = subscribed {
+                uwp_log::warn(&format!(
+                    "CoreDispatcher.AcceleratorKeyActivated failed: {error}"
+                ));
+            }
+        }
+
+        fn on_key(&self, down: bool, key: &WindowKey) {
             if self.suspended.get() || !self.visible.get() {
                 return;
             }
             #[cfg(feature = "debug-server")]
-            if let Some((args, key)) =
-                args.and_then(|args| Some((args, args.virtual_key().ok()?.0)))
-            {
-                let repeat = down
-                    && args
-                        .key_status()
-                        .is_ok_and(|status| status.was_key_down != 0);
-                crate::debug_server::record_key(key, down, repeat);
-            }
+            crate::debug_server::record_key(key.virtual_key, down, down && key.was_down());
             if RUN_RAW.get().is_some() {
-                let Some(args) = args.filter(|_| down) else {
+                if !down {
                     return;
-                };
-                if let Ok(key) = args.virtual_key() {
-                    match uwp_input::resolve_key_event(key.0, 0, false, false) {
-                        uwp_input::KeyAction::Shutdown => {
-                            uwp_input::mark_handled(args);
-                            self.shut_down(0);
-                        }
-                        uwp_input::KeyAction::Framework {
-                            key: ferroui_base::input::Key::Escape,
-                            ..
-                        } => {
-                            uwp_input::mark_handled(args);
-                            self.raw_interrupted.set(true);
-                        }
-                        _ => {}
+                }
+                match uwp_input::resolve_key_event(key.virtual_key, 0, false, false) {
+                    uwp_input::KeyAction::Shutdown => {
+                        key.mark_handled();
+                        self.shut_down(0);
                     }
+                    uwp_input::KeyAction::Framework {
+                        key: ferroui_base::input::Key::Escape,
+                        ..
+                    } => {
+                        key.mark_handled();
+                        self.raw_interrupted.set(true);
+                    }
+                    _ => {}
                 }
                 return;
             }
@@ -922,9 +954,7 @@ mod imp {
             };
             let top_level_impl = lifetime.top_level_impl();
             let window = self.window();
-            match uwp_input::dispatch_key(down, window.as_deref(), args, top_level_impl.as_deref())
-            {
-                KeyOutcome::None => {}
+            match uwp_input::dispatch_key(down, window.as_deref(), key, top_level_impl.as_deref()) {
                 KeyOutcome::Shutdown => self.shut_down(0),
                 KeyOutcome::Input(input) => lifetime.raise_key_input(&input),
             }

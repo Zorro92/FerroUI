@@ -69,6 +69,20 @@ enum CoreProcessEventsOption
     ProcessUntilQuit = 2,
     ProcessAllIfPresent = 3,
 }
+// Windows.UI.Core.CoreAcceleratorKeyEventType (int32)
+enum CoreAcceleratorKeyEventType
+{
+    KeyDown = 0,
+    KeyUp = 1,
+    Character = 2,
+    DeadCharacter = 3,
+    SystemKeyDown = 4,
+    SystemKeyUp = 5,
+    SystemCharacter = 6,
+    SystemDeadCharacter = 7,
+    UnicodeCharacter = 8,
+}
+
 // Windows.UI.Core.CoreDispatcherPriority (int32)
 enum CoreDispatcherPriority
 {
@@ -460,6 +474,14 @@ interface ICoreDispatcher : IInspectable
     HRESULT RunIdleAsync(void* agileCallback, [out, retval] IInspectable** result);
 }
 
+// Windows.UI.Core.ICoreAcceleratorKeys (an interface of CoreDispatcher)
+[uuid(9FFDF7F5-B8C9-4EF0-B7D2-1DE626561FC8)]
+interface ICoreAcceleratorKeys : IInspectable
+{
+    HRESULT add_AcceleratorKeyActivated(TypedEventHandlerCoreDispatcherAcceleratorKeyEventArgs* handler, [out, retval] EventRegistrationToken* result);
+    HRESULT remove_AcceleratorKeyActivated(EventRegistrationToken cookie);
+}
+
 // Windows.UI.Core.DispatchedHandler
 [uuid(D1F276C4-98D8-4636-BF49-EB79507548E9)]
 interface DispatchedHandler : IUnknown
@@ -471,6 +493,15 @@ interface DispatchedHandler : IUnknown
 [uuid(5FF5E930-2544-4A17-BD78-1F2FDEBB106B)]
 interface IKeyEventArgs : IInspectable
 {
+    [propget] HRESULT VirtualKey([out, retval] VirtualKey* result);
+    [propget] HRESULT KeyStatus([out, retval] CorePhysicalKeyStatus* result);
+}
+
+// Windows.UI.Core.IAcceleratorKeyEventArgs
+[uuid(FF1C4C4A-9287-470B-836E-9086E3126ADE)]
+interface IAcceleratorKeyEventArgs : IInspectable
+{
+    [propget] HRESULT EventType([out, retval] CoreAcceleratorKeyEventType* result);
     [propget] HRESULT VirtualKey([out, retval] VirtualKey* result);
     [propget] HRESULT KeyStatus([out, retval] CorePhysicalKeyStatus* result);
 }
@@ -676,6 +707,13 @@ interface IStorageItem : IInspectable
 interface TypedEventHandlerCoreWindowKeyEventArgs : IUnknown
 {
     HRESULT Invoke(ICoreWindow* sender, IKeyEventArgs* args);
+}
+
+// Windows.Foundation.TypedEventHandler`2<Windows.UI.Core.CoreDispatcher,Windows.UI.Core.AcceleratorKeyEventArgs>: pinterface({9de1c534-6ae1-11e0-84e1-18a905bcc53f};rc(Windows.UI.Core.CoreDispatcher;{60db2fa8-b705-4fde-a7d6-ebbb1891d39e});rc(Windows.UI.Core.AcceleratorKeyEventArgs;{ff1c4c4a-9287-470b-836e-9086e3126ade}))
+[uuid(136DFF0D-F7E8-5153-B31C-86390C701880)]
+interface TypedEventHandlerCoreDispatcherAcceleratorKeyEventArgs : IUnknown
+{
+    HRESULT Invoke(ICoreDispatcher* sender, IAcceleratorKeyEventArgs* args);
 }
 
 // Windows.Foundation.TypedEventHandler`2<Windows.UI.Core.CoreWindow,Windows.UI.Core.WindowSizeChangedEventArgs>: pinterface({9de1c534-6ae1-11e0-84e1-18a905bcc53f};rc(Windows.UI.Core.CoreWindow;{79b9d5f2-879e-4b89-b798-79e47598030c});rc(Windows.UI.Core.WindowSizeChangedEventArgs;{5a200ec7-0426-47dc-b86c-6f475915e451}))

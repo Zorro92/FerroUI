@@ -41,8 +41,12 @@
 //!
 //! Keyboard keys go through the tables of the Windows backend without calling
 //! user32's `MapVirtualKey` or `ToUnicodeEx`, with the modifiers the window
-//! reports (`CoreWindow.GetKeyState`).
+//! reports (`CoreWindow.GetKeyState`). A key pressed with Alt, Alt itself and
+//! F10 are system keys: the window does not raise `KeyDown` for them, so the
+//! host takes them from `CoreDispatcher.AcceleratorKeyActivated`
+//! ([`system_key_is_down`]).
 
+use crate::interop::CoreAcceleratorKeyEventType;
 use ferroui_base::input::raw::{IRawInputEventArgs, RawKeyEventArgs, RawKeyEventType};
 use ferroui_base::input::{
     IInputDevice, IInputRoot, IKeyboardDevice, Key, KeyDeviceType, PhysicalKey, RawInputModifiers,
@@ -232,6 +236,18 @@ pub fn keyboard_modifiers(is_down: impl Fn(i32) -> bool) -> RawInputModifiers {
     modifiers
 }
 
+/// Whether an event of `CoreDispatcher.AcceleratorKeyActivated` is a system
+/// key going down (true) or up (false); `None` for the events the host does
+/// not take from there. The dispatcher raises it for every key: the plain keys
+/// already come from `CoreWindow.KeyDown` and `KeyUp`.
+pub(crate) fn system_key_is_down(event_type: CoreAcceleratorKeyEventType) -> Option<bool> {
+    match event_type {
+        CoreAcceleratorKeyEventType::SystemKeyDown => Some(true),
+        CoreAcceleratorKeyEventType::SystemKeyUp => Some(false),
+        _ => None,
+    }
+}
+
 /// The time of an input event: milliseconds since the first one.
 fn timestamp_ms() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
@@ -282,8 +298,6 @@ pub fn send_framework_key(
 /// What a key event of the window asks of the host.
 #[cfg(windows)]
 pub(crate) enum KeyOutcome {
-    /// Nothing more than what was done (no event args, no virtual key).
-    None,
     /// The View button was pressed: shut the application down.
     Shutdown,
     /// The event, for the application (`UwpLifetime::key_input`).
@@ -291,7 +305,7 @@ pub(crate) enum KeyOutcome {
 }
 
 #[cfg(windows)]
-pub(crate) use imp::{dispatch_key, mark_handled};
+pub(crate) use imp::{dispatch_key, WindowKey};
 
 #[cfg(windows)]
 mod imp {
@@ -299,21 +313,59 @@ mod imp {
         keyboard_modifiers, resolve_key_event, send_framework_key, KeyAction, KeyInput, KeyOutcome,
     };
     use crate::interop::win_rt::to_abi;
-    use crate::interop::{ICoreWindow, ICoreWindowEventArgs, IKeyEventArgs, VirtualKey};
+    use crate::interop::{
+        CorePhysicalKeyStatus, IAcceleratorKeyEventArgs, ICoreWindow, ICoreWindowEventArgs,
+        IKeyEventArgs, VirtualKey,
+    };
     use crate::uwp_log;
     use ferroui_base::input::{IKeyboardDevice, KeyDeviceType, RawInputModifiers};
     use ferroui_base::{FerroLocator, LocatorExtensions};
     use ferroui_controls::platform::ITopLevelImpl;
-    use ferroui_microcom::ComPtr;
+    use ferroui_microcom::{ComPtr, HResult};
     use ferroui_win32::SwapChainTopLevelImpl;
     use std::rc::Rc;
 
     /// `CoreVirtualKeyStates.Down`.
     const KEY_STATE_DOWN: i32 = 1;
 
-    pub(crate) fn mark_handled(args: &IKeyEventArgs) {
-        if let Ok(event_args) = ComPtr::from_ref(args).cast::<ICoreWindowEventArgs>() {
-            let _ = event_args.set_handled(to_abi(true));
+    /// A key event of the window or a system key of its dispatcher.
+    pub(crate) struct WindowKey {
+        pub(crate) virtual_key: i32,
+        status: Option<CorePhysicalKeyStatus>,
+        event_args: Option<ComPtr<ICoreWindowEventArgs>>,
+    }
+
+    impl WindowKey {
+        /// The key of `CoreWindow.KeyDown` or `KeyUp`.
+        pub(crate) fn from_key_event(args: &IKeyEventArgs) -> Result<Self, HResult> {
+            Ok(Self {
+                virtual_key: args.virtual_key()?.0,
+                status: args.key_status().ok(),
+                event_args: ComPtr::from_ref(args).cast().ok(),
+            })
+        }
+
+        /// The key of `CoreDispatcher.AcceleratorKeyActivated`.
+        pub(crate) fn from_accelerator_key(
+            args: &IAcceleratorKeyEventArgs,
+        ) -> Result<Self, HResult> {
+            Ok(Self {
+                virtual_key: args.virtual_key()?.0,
+                status: args.key_status().ok(),
+                event_args: ComPtr::from_ref(args).cast().ok(),
+            })
+        }
+
+        /// Whether the key was down before the event: a key-down with it is
+        /// one of the system's auto-repeat.
+        pub(crate) fn was_down(&self) -> bool {
+            self.status.is_some_and(|status| status.was_key_down != 0)
+        }
+
+        pub(crate) fn mark_handled(&self) {
+            if let Some(event_args) = &self.event_args {
+                let _ = event_args.set_handled(to_abi(true));
+            }
         }
     }
 
@@ -330,34 +382,23 @@ mod imp {
         })
     }
 
-    /// Dispatches a `CoreWindow` `KeyDown` or `KeyUp` event into FerroUI,
+    /// Dispatches a key going down or up into FerroUI,
     /// and says what the host does next.
     pub(crate) fn dispatch_key(
         down: bool,
         window: Option<&ICoreWindow>,
-        args: Option<&IKeyEventArgs>,
+        key: &WindowKey,
         top_level_impl: Option<&SwapChainTopLevelImpl>,
     ) -> KeyOutcome {
-        let Some(args) = args else {
-            return KeyOutcome::None;
-        };
-        let Ok(virtual_key) = args.virtual_key() else {
-            return KeyOutcome::None;
-        };
-        let virtual_key = virtual_key.0;
-        let status = args.key_status().ok();
-        let (scan_code, extended, was_key_down) = status.map_or((0, false, false), |status| {
-            (
-                status.scan_code,
-                status.is_extended_key != 0,
-                status.was_key_down != 0,
-            )
+        let virtual_key = key.virtual_key;
+        let (scan_code, extended) = key.status.map_or((0, false), |status| {
+            (status.scan_code, status.is_extended_key != 0)
         });
-        let repeat = down && was_key_down;
+        let repeat = down && key.was_down();
 
         let handled = match resolve_key_event(virtual_key, scan_code, extended, repeat) {
             KeyAction::Shutdown => {
-                mark_handled(args);
+                key.mark_handled();
                 if down {
                     uwp_log::info("GamepadView pressed: shutting down");
                     return KeyOutcome::Shutdown;
@@ -365,7 +406,7 @@ mod imp {
                 true
             }
             KeyAction::DropRepeat => {
-                mark_handled(args);
+                key.mark_handled();
                 true
             }
             KeyAction::Ignore => false,
@@ -386,7 +427,7 @@ mod imp {
                             &*input, input_root, keyboard, down, action, modifiers,
                         );
                         if handled {
-                            mark_handled(args);
+                            key.mark_handled();
                         }
                         handled
                     }
@@ -563,6 +604,25 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn only_the_system_keys_come_from_the_dispatcher() {
+        use CoreAcceleratorKeyEventType as Event;
+        assert_eq!(Some(true), system_key_is_down(Event::SystemKeyDown));
+        assert_eq!(Some(false), system_key_is_down(Event::SystemKeyUp));
+        // The window raises these itself: taking them here would send every key twice.
+        assert_eq!(None, system_key_is_down(Event::KeyDown));
+        assert_eq!(None, system_key_is_down(Event::KeyUp));
+        for event in [
+            Event::Character,
+            Event::DeadCharacter,
+            Event::SystemCharacter,
+            Event::SystemDeadCharacter,
+            Event::UnicodeCharacter,
+        ] {
+            assert_eq!(None, system_key_is_down(event));
+        }
     }
 
     #[test]

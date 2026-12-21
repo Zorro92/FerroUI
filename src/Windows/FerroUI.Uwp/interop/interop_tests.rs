@@ -175,6 +175,18 @@ fn the_bindings_have_the_identifiers_of_the_metadata() {
         ICoreDispatcher::IID
     );
     assert_eq!(
+        Guid::parse("9ffdf7f5-b8c9-4ef0-b7d2-1de626561fc8").unwrap(),
+        ICoreAcceleratorKeys::IID
+    );
+    assert_eq!(
+        Guid::parse("ff1c4c4a-9287-470b-836e-9086e3126ade").unwrap(),
+        IAcceleratorKeyEventArgs::IID
+    );
+    assert_eq!(
+        Guid::parse("136dff0d-f7e8-5153-b31c-86390c701880").unwrap(),
+        TypedEventHandlerCoreDispatcherAcceleratorKeyEventArgs::IID
+    );
+    assert_eq!(
         Guid::parse("d1f276c4-98d8-4636-bf49-eb79507548e9").unwrap(),
         DispatchedHandler::IID
     );
@@ -302,6 +314,26 @@ fn the_slots_of_the_methods_the_host_calls() {
     );
     assert_eq!(12 * slot, offset_of!(IApplicationDataVtbl, LocalFolder));
     assert_eq!(12 * slot, offset_of!(IStorageItemVtbl, Path));
+    assert_eq!(
+        6 * slot,
+        offset_of!(ICoreAcceleratorKeysVtbl, add_AcceleratorKeyActivated)
+    );
+    assert_eq!(
+        7 * slot,
+        offset_of!(ICoreAcceleratorKeysVtbl, remove_AcceleratorKeyActivated)
+    );
+    assert_eq!(
+        6 * slot,
+        offset_of!(IAcceleratorKeyEventArgsVtbl, EventType)
+    );
+    assert_eq!(
+        7 * slot,
+        offset_of!(IAcceleratorKeyEventArgsVtbl, VirtualKey)
+    );
+    assert_eq!(
+        8 * slot,
+        offset_of!(IAcceleratorKeyEventArgsVtbl, KeyStatus)
+    );
     assert_eq!(6 * slot, offset_of!(IKeyEventArgsVtbl, VirtualKey));
     assert_eq!(7 * slot, offset_of!(IKeyEventArgsVtbl, KeyStatus));
     assert_eq!(6 * slot, offset_of!(ICoreWindowEventArgsVtbl, Handled));
