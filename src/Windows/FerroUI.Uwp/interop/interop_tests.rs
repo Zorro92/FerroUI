@@ -143,7 +143,7 @@ fn every_parameterized_instance_has_the_identifier_of_its_signature() {
         checked += 1;
     }
     // Every instance the host declares.
-    assert_eq!(10, checked);
+    assert_eq!(11, checked);
 }
 
 #[test]
