@@ -97,6 +97,7 @@ Same console and controller, ControlCatalog built from the merge above.
 | B05 | Confirmed: no direction leaves the editor. B goes back to the index page, so the rest of the page cannot be reached | Confirmed: Tab, Shift+Tab, Ctrl+Tab and Escape do not leave |
 | B04 | Confirmed: no direction leaves the toolbar; B goes back to the index page. New: the toolbar shows no focus visual, so pen buttons open without showing which one has focus | No focus visual either; Tab leaves the toolbar |
 | B03 | Confirmed: focus moves between the days but never leaves the first calendar | Confirmed: holding Tab reaches the next calendars, which fits the headless result that every day is a tab stop (42 presses). New: the day marker does not move with Tab, and the controller afterwards continues from the day the marker was on |
+| B08 | Seen again on the ContentDialog page: after the page opens from the pane, focus stays on the pane item and cannot be moved into the page | not tried |
 
 Host bug to check (ours, not upstream): Alt+Down did nothing on B17. The host only subscribes to
 `CoreWindow.KeyDown` and `KeyUp`; Windows reports Alt combinations as system keys, through
