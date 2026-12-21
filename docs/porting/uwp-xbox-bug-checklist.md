@@ -82,3 +82,22 @@ dialogs, menus and drop-downs, #2037). The other 38 still fail, B14 included.
 - B01: `b01_gamepad_dialog_keeps_focus`
 - B09: `b09_gamepad_focus_stays_in_the_menu`
 - B19: `b19_gamepad_drop_down_keeps_focus`
+
+## Console results, session 2 (2026-12-21)
+
+Same console and controller, ControlCatalog built from the merge above.
+
+| Bug | Controller | Keyboard |
+|---|---|---|
+| B01 | Fixed: focus stays in the open dialog. Still wrong: focus does not start in the dialog when it opens | not tried |
+| B09 | Fixed: focus stays in the open menu | not tried |
+| B19 | Fixed: focus stays in the drop-down. When it opens, focus is in the list but no item is highlighted | not tried |
+| B17 | Confirmed: A does not open the calendar; focus sits in the text box part as a text caret. Up, Down and Left leave it; Right does not (it moves the caret) | Enter and Alt+Down do nothing (the headless test predicted that Alt+Down opens it) |
+| B02 | Confirmed: no direction and not B leaves the editor | Only Ctrl+Tab leaves |
+| B05 | Confirmed: no direction leaves the editor. B goes back to the index page, so the rest of the page cannot be reached | Confirmed: Tab, Shift+Tab, Ctrl+Tab and Escape do not leave |
+| B04 | Confirmed: no direction leaves the toolbar; B goes back to the index page. New: the toolbar shows no focus visual, so pen buttons open without showing which one has focus | No focus visual either; Tab leaves the toolbar |
+| B03 | Confirmed: focus moves between the days but never leaves the first calendar | Tab shows no visible change (the headless test found every day to be a tab stop, so focus may move without a visual) |
+
+Host bug to check (ours, not upstream): Alt+Down did nothing on B17. The host only subscribes to
+`CoreWindow.KeyDown` and `KeyUp`; Windows reports Alt combinations as system keys, through
+`CoreDispatcher.AcceleratorKeyActivated`. Not confirmed on the console yet.
