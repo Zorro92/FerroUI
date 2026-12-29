@@ -1,0 +1,40 @@
+// The COM interfaces the probe needs beside those of the framework, for the MicroCom generator
+// (src/tools/MicroCom.CodeGenerator): identifiers and method order are those of the headers of the
+// Windows SDK (windows.ui.xaml.media.dxinterop.h, windows.foundation.h, windows.system.profile.h).
+@rust-map HSTRING isize
+@rust-map IntPtr isize
+
+// What wgpu hands its swap chain to; a XAML panel implements it in an application with XAML.
+[uuid(63aad0b8-7c24-40ff-85a8-640d944cc325)]
+interface ISwapChainPanelNative : IUnknown
+{
+    HRESULT SetSwapChain(IUnknown* swapChain);
+}
+
+[uuid(AF86E2E0-B12D-4c6a-9C5A-D7AA65101E90)]
+interface IInspectable : IUnknown
+{
+    HRESULT GetIids(IntPtr iidCount, IntPtr iids);
+    HRESULT GetRuntimeClassName([out] HSTRING* className);
+    HRESULT GetTrustLevel([out] int* trustLevel);
+}
+
+[uuid(30D5A829-7FA4-4026-83BB-D75BAE4EA99E)]
+interface IClosable : IInspectable
+{
+    HRESULT Close();
+}
+
+[uuid(926130B8-9955-4C74-BDC1-7CD0DECF9B03)]
+interface IAnalyticsVersionInfo : IInspectable
+{
+    [propget] HRESULT DeviceFamily([out] HSTRING* value);
+    [propget] HRESULT DeviceFamilyVersion([out] HSTRING* value);
+}
+
+[uuid(1D5EE066-188D-5BA9-4387-ACAEB0E7E305)]
+interface IAnalyticsInfoStatics : IInspectable
+{
+    [propget] HRESULT VersionInfo([out] IAnalyticsVersionInfo** value);
+    [propget] HRESULT DeviceForm([out] HSTRING* value);
+}

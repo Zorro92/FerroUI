@@ -11510,6 +11510,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "xbox-renderer-probe"
+version = "0.7.0-preview.1"
+dependencies = [
+ "ferroui-base",
+ "ferroui-microcom",
+ "ferroui-opengl",
+ "ferroui-progpu",
+ "ferroui-progpu-rust",
+ "ferroui-uwp",
+ "ferroui-win32",
+ "log",
+ "microcom-codegen",
+ "serde_json",
+ "skia-safe",
+ "wgpu 31.0.1",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "xcursor"
 version = "0.3.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"

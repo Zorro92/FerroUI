@@ -346,6 +346,7 @@ members = [
     "samples/IntegrationTestApp",
     "samples/ControlCatalog.Android",
     "samples/ControlCatalog.Xbox",
+    "samples/XboxRendererProbe",
     "samples/ControlGallery.WinUI",
     "samples/WinUIEmbedSample",
     "samples/WinUIThemeGallery",

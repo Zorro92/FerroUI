@@ -1,0 +1,40 @@
+[package]
+name = "xbox-renderer-probe"
+description = "Checks which graphics routes work inside an Xbox UWP app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+build = "build.rs"
+
+[[bin]]
+name = "xbox-renderer-probe"
+path = "main.rs"
+
+[dependencies]
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+ferroui-base.workspace = true
+ferroui-microcom.workspace = true
+ferroui-opengl.workspace = true
+ferroui-progpu.workspace = true
+ferroui-progpu-rust.workspace = true
+ferroui-uwp = { workspace = true, features = ["angle"] }
+ferroui-win32.workspace = true
+skia-safe = { workspace = true, features = ["gl"] }
+# Direct3D 12 for this sample only: the workspace pin of wgpu 31 has no Windows backend.
+wgpu31 = { workspace = true, features = ["dx12"] }
+log = "0.4"
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+] }
+
+[build-dependencies]
+# The port's MicroCom generator, for the interfaces of interop.idl.
+microcom-codegen.workspace = true
