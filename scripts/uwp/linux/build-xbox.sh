@@ -121,6 +121,16 @@ SKIA_BINARIES_URL="file://$SKIA_DIR/skia-binaries-{key}.tar.gz"
 # for the profile. The container has clang-cl, lld-link, llvm-lib and libclang; cargo-xwin sets the include and
 # library paths of the xwin CRT/SDK. The host's sccache wrapper and mold link flag are not in the
 # image, so both are turned off for the run. Every path is mounted at its host path.
+# The build script of the ProGPU native engine calls CMake itself, so it gets the toolchain file
+# cargo-xwin writes through CMake's own environment variable, and the full path of the compiler (CMake
+# reads a bare name on its command line as a file of the source folder); its WebGPU header is kept with
+# the build.
+#
+# bindgen reads the variable with the target's own spelling before the one cargo-xwin sets, which
+# lacks the target: wgpu-native has bindgen evaluate macros of the MSVC headers (UINT32_MAX) in a
+# second pass that knows the target only from these arguments.
+BINDGEN_ARGS="--target=$TARGET -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -I$XWIN/xwin/crt/include"
+for folder in ucrt um shared winrt; do BINDGEN_ARGS+=" -I$XWIN/xwin/sdk/include/$folder"; done
 step "Building $SLUG ($PROFILE, $TARGET)"
 # A killed or interrupted script must not leave the build running: stopping the podman client does not
 # stop the container, so it gets a name and is stopped on exit.
@@ -150,7 +160,10 @@ podman run --rm --name "$CONTAINER" --security-opt label=disable \
   -e CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS= \
   -e CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static" \
   -e FERROUI_PDFIUM_DOWNLOAD=0 \
-  -e BINDGEN_EXTRA_CLANG_ARGS=-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH \
+  -e CMAKE_TOOLCHAIN_FILE="$XWIN/cmake/clang-cl/$TARGET-toolchain.cmake" \
+  -e PROGPU_NATIVE_CXX_COMPILER=/usr/bin/clang-cl \
+  -e PROGPU_NATIVE_CACHE="$BUILD/progpu-native" \
+  -e "BINDGEN_EXTRA_CLANG_ARGS_$TARGET=$BINDGEN_ARGS" \
   -e "CARGO_PROFILE_${PROFILE_ENV}_DEBUG=line-tables-only" \
   -e CARGO_TERM_COLOR="${CARGO_TERM_COLOR:-auto}" \
   -e SKIA_BINARIES_URL="$SKIA_BINARIES_URL" \
