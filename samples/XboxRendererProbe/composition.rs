@@ -103,8 +103,8 @@ impl Scene {
 
 impl Drop for Scene {
     fn drop(&mut self) {
-        let _ = self.target.set_root(None);
-        // The target first: the view has at most one at a time.
+        // The target first: the view has at most one at a time. Its root stays set, because the
+        // dcomp.dll of an Xbox Series X reads through a null pointer when the root is cleared.
         for object in [
             self.target.cast::<IClosable>(),
             self.sprite.cast(),
