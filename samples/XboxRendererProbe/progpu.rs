@@ -1,5 +1,5 @@
 //! The two ProGPU backends of the framework, drawing the picture offscreen on devices of their own.
-//! Their window presentation accepts a desktop window only, so it is not part of the probe.
+//! Their window presentation is not part of the probe: ControlCatalog.Xbox shows it.
 
 use crate::pixels::{Picture, Pixels, Rgba, TEXT};
 use crate::results::{Failure, Result};
@@ -153,8 +153,29 @@ macro_rules! draw_picture {
     }};
 }
 
+/// The shaders this console compiled itself and kept for the next start: those that are not in the
+/// table the Rust backend is built with.
+fn shaders_compiled_here() -> Option<usize> {
+    let folder = ferroui_uwp::local_cache()?
+        .join("ferroui")
+        .join("dxbc-cache");
+    Some(std::fs::read_dir(folder).map_or(0, |files| {
+        files
+            .flatten()
+            .filter(|file| file.path().extension().is_some_and(|kind| kind == "dxbc"))
+            .count()
+    }))
+}
+
 /// ProGPU in Rust over wgpu 31.
 pub fn run_rust(stage: &Stage, values: &mut Value) -> Result {
+    values["shaders_compiled_here"]["before"] = json!(shaders_compiled_here());
+    let result = draw_rust(stage, values);
+    values["shaders_compiled_here"]["after"] = json!(shaders_compiled_here());
+    result
+}
+
+fn draw_rust(stage: &Stage, values: &mut Value) -> Result {
     draw_picture!(
         ferroui_progpu_rust,
         stage,
