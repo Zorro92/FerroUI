@@ -19324,6 +19324,12 @@
       "pattern": "pub\\ trait\\ IStreamPlugin\\ \\{"
     },
     {
+      "id": "src.ferro_ui_base.data_core_plugins_data_annotations_validation_plugin_lifecycle_close_fail_closed",
+      "file": "src/FerroUI.Base/data/core/plugins/data_annotations_validation_plugin.rs",
+      "law": "FerroLean.Src.FerroUIBase.DataFilesPart02.data_core_plugins_data_annotations_validation_plugin_lifecycle_close_fail_closed",
+      "pattern": "pub\\ struct\\ DataAnnotationsValidationPlugin;"
+    },
+    {
       "id": "src.ferro_ui_base.data_core_plugins_indei_validation_plugin_lifecycle_close_fail_closed",
       "file": "src/FerroUI.Base/data/core/plugins/indei_validation_plugin.rs",
       "law": "FerroLean.Src.FerroUIBase.DataFilesPart02.data_core_plugins_indei_validation_plugin_lifecycle_close_fail_closed",
@@ -60671,19 +60677,19 @@
     },
     {
       "id": "dotnet.dispatcher.a_turn_is_given_again",
-      "file": "bindings/dotnet/src/Avalonia.Base/Runtime/ThreadingRuntime.cs",
+      "file": "bindings/dotnet/src/FerroUI.Base/Runtime/ThreadingRuntime.cs",
       "pattern": "if \\(job\\.Priority\\.Value > least && dispatcher\\.CheckAccess\\(\\)\\) Place\\(least\\);\\s*_jobs\\[job\\.Priority - DispatcherPriority\\.Inactive\\]!\\.Dequeue\\(\\);",
       "law": "FerroLean.Bindings.DotNet.TurnsWait.without_another_turn_one_is_forgotten"
     },
     {
       "id": "dotnet.dispatcher.an_entry_for_nobody_is_passed",
-      "file": "bindings/dotnet/src/Avalonia.Base/Runtime/ThreadingRuntime.cs",
+      "file": "bindings/dotnet/src/FerroUI.Base/Runtime/ThreadingRuntime.cs",
       "pattern": "if \\(job\\.IsQueued && job\\.Priority - DispatcherPriority\\.Inactive == i\\) return job;",
       "law": "FerroLean.Bindings.DotNet.JobsByPriority.the_first_of_the_highest"
     },
     {
       "id": "dotnet.dispatcher.a_row_is_in_order",
-      "file": "bindings/dotnet/src/Avalonia.Base/Runtime/ThreadingRuntime.cs",
+      "file": "bindings/dotnet/src/FerroUI.Base/Runtime/ThreadingRuntime.cs",
       "pattern": "if \\(job\\.Number != _last\\) jobs = new\\(jobs\\.OrderBy\\(static one => one\\.Number\\)\\);",
       "law": "FerroLean.Bindings.DotNet.JobsByPriority.put_in_order"
     },
@@ -60714,7 +60720,7 @@
     {
       "id": "dotnet.dispatcher.one_job_for_many",
       "file": "bindings/dotnet/native/src/shared.rs",
-      "pattern": "if \\(\\*notes\\)\\.is_awaited\\.get\\(\\) == 0 \\{\\s*check\\(ferro_avalonia_jobs_timers\\(places\\.jobs\\)\\);",
+      "pattern": "if \\(\\*notes\\)\\.is_awaited\\.get\\(\\) == 0 \\{\\s*check\\(ferro_dotnet_jobs_timers\\(places\\.jobs\\)\\);",
       "law": "FerroLean.Bindings.DotNet.TimersAsked.many_are_one_job"
     },
     {
@@ -60749,7 +60755,7 @@
     },
     {
       "id": "dotnet.values.write_is_a_call",
-      "file": "bindings/dotnet/src/Avalonia.Base/Runtime/AvaloniaObjectRuntime.cs",
+      "file": "bindings/dotnet/src/FerroUI.Base/Runtime/FerroObjectRuntime.cs",
       "pattern": "if \\(!isBoth\\) WriteForm\\(property, room, how, told\\);[\\s\\S]*?private void WriteForm\\([^)]*\\)\\s*=> Answered\\(property, FerroImports\\.SlotWrite\\(There, property\\.Slot\\.Address, property\\.Slot\\.Kind, room, how, told\\), told\\);",
       "law": "FerroLean.Bindings.DotNet.OperationLaws.unheard_change_never_crosses"
     },
@@ -60761,7 +60767,7 @@
     },
     {
       "id": "dotnet.object_of_an_element.finalizer",
-      "file": "bindings/dotnet/src/FerroUI.Avalonia.Interop/FerroElements.cs",
+      "file": "bindings/dotnet/src/FerroUI.DotNet.Interop/FerroElements.cs",
       "pattern": "GCHandle\\.FromIntPtr\\(element->Peer\\)\\.Target is not \\{ \\} target \\? 2 :[\\s\\S]*?FerroImports\\.ElementsLooked\\(isFull,",
       "law": "FerroLean.Bindings.DotNet.FinalizerOwner.an_owner_that_asks_outlives_its_object"
     },
@@ -60785,25 +60791,25 @@
     },
     {
       "id": "dotnet.object_of_an_element.look",
-      "file": "bindings/dotnet/src/FerroUI.Avalonia.Interop/FerroElements.cs",
+      "file": "bindings/dotnet/src/FerroUI.DotNet.Interop/FerroElements.cs",
       "pattern": "Class\\) == 0\\) continue;\\s*nint found = GCHandle\\.FromIntPtr\\(element->Peer\\)\\.Target is not \\{ \\} target \\? 2 : !isFull && GC\\.GetGeneration\\(target\\) >= GC\\.MaxGeneration \\? 1 : 0;",
       "law": "FerroLean.Bindings.DotNet.FinalizerOwner.a_look_gives_back_what_its_collection_took"
     },
     {
       "id": "dotnet.object_of_an_element.weak_handle",
-      "file": "bindings/dotnet/src/Avalonia.Base/Runtime/AvaloniaObjectRuntime.cs",
+      "file": "bindings/dotnet/src/FerroUI.Base/Runtime/FerroObjectRuntime.cs",
       "pattern": "var weak = FerroWeak\\.For\\(this\\);",
       "law": "FerroLean.Bindings.DotNet.OperationLaws.kept_memory_of_elements"
     },
     {
       "id": "dotnet.styles.given_last",
-      "file": "bindings/dotnet/src/Avalonia.Base/Runtime/StylingEngineRuntime.cs",
+      "file": "bindings/dotnet/src/FerroUI.Base/Runtime/StylingEngineRuntime.cs",
       "pattern": "FerroCalls\\.StyleSetters\\(style, first, count\\);[\\s\\S]{0,160}?return _isGiven = true;",
       "law": "FerroLean.Bindings.DotNet.OperationLaws.plain_styles_cost_net_nothing"
     },
     {
       "id": "dotnet.sources.given_at_a_priority",
-      "file": "bindings/dotnet/src/Avalonia.Base/Runtime/AvaloniaObjectRuntime.cs",
+      "file": "bindings/dotnet/src/FerroUI.Base/Runtime/FerroObjectRuntime.cs",
       "pattern": "if \\(number == 0\\) number = FerroImports\\.StoreOpen\\(owner\\.There, property\\.Slot\\.Address, property\\.Slot\\.Kind, \\(int\\)priority, &form\\);",
       "law": "FerroLean.Bindings.DotNet.BoundaryPlaces.every_boundary_has_its_places"
     },
@@ -60815,13 +60821,13 @@
     },
     {
       "id": "dotnet.values.box_is_read_each_time",
-      "file": "bindings/dotnet/src/FerroUI.Avalonia.Interop/Generated/FerroCells.g.cs",
+      "file": "bindings/dotnet/src/FerroUI.DotNet.Interop/Generated/FerroCells.g.cs",
       "pattern": "nint TextBoxCanUndo\\(nint element\\) => \\*\\(nint\\*\\)\\(element \\+ s_\\d+\\) \\+ s_\\d+;",
       "law": "FerroLean.Bindings.DotNet.CellsInPlace.a_remembered_box_is_old"
     },
     {
       "id": "dotnet.tree.read_in_place",
-      "file": "bindings/dotnet/src/FerroUI.Avalonia.Interop/Generated/FerroManagedCalls.g.cs",
+      "file": "bindings/dotnet/src/FerroUI.DotNet.Interop/Generated/FerroManagedCalls.g.cs",
       "pattern": "nint VisualParent\\(nint element\\) \\{ return \\*\\(nint\\*\\)\\(element \\+ s_visualParent\\) is not 0 and var counts && \\*\\(nint\\*\\)counts != 0 \\? counts",
       "law": "FerroLean.Bindings.DotNet.TreesInPlace.an_old_address_finds_no_other"
     },
@@ -60833,7 +60839,7 @@
     },
     {
       "id": "dotnet.tree.version_is_compared",
-      "file": "bindings/dotnet/src/Avalonia.Base/Runtime/TreesRuntime.cs",
+      "file": "bindings/dotnet/src/FerroUI.Base/Runtime/TreesRuntime.cs",
       "pattern": "if \\(at == 0\\) version = list->Version;\\s*else if \\(version != list->Version\\) throw new InvalidOperationException",
       "law": "FerroLean.Bindings.DotNet.TreesInPlace.the_same_version_is_the_same_list"
     },
@@ -60851,8 +60857,8 @@
     },
     {
       "id": "dotnet.tree.second_list",
-      "file": "bindings/dotnet/src/Avalonia.Base/Runtime/TreesRuntime.cs",
-      "pattern": "internal AvaloniaList<T> List \\{ get; \\}",
+      "file": "bindings/dotnet/src/FerroUI.Base/Runtime/TreesRuntime.cs",
+      "pattern": "internal FerroList<T> List \\{ get; \\}",
       "law": "FerroLean.Bindings.DotNet.BoundaryRules.breaches_are_the_named_debts"
     },
     {
@@ -60869,19 +60875,19 @@
     },
     {
       "id": "dotnet.tree.read_after_more_than_given",
-      "file": "bindings/dotnet/src/Avalonia.Base/Runtime/TreesRuntime.cs",
+      "file": "bindings/dotnet/src/FerroUI.Base/Runtime/TreesRuntime.cs",
       "pattern": "if \\(told != _told\\) Read\\(\\);[\\s\\S]*?if \\(!wasGiving && _told - told > \\(gone \\? 1 : 0\\) \\+ \\(came && !isMove \\? 1 : 0\\)\\) Read\\(\\);",
       "law": "FerroLean.Bindings.DotNet.OneTreeLaws.one_tree"
     },
     {
       "id": "dotnet.tree.owner_is_asked_for",
-      "file": "bindings/dotnet/src/Avalonia.Base/Runtime/TreesRuntime.cs",
+      "file": "bindings/dotnet/src/FerroUI.Base/Runtime/TreesRuntime.cs",
       "pattern": "if \\(around != owner\\) around\\?\\.Keep\\(this\\);\\s*return around is null[\\s\\S]*?before\\.LeavesFor\\(this\\)",
       "law": "FerroLean.Bindings.DotNet.TakenObjects.kept_as_long_as_its_owner"
     },
     {
       "id": "dotnet.media.new_object_is_told",
-      "file": "bindings/dotnet/src/FerroUI.Avalonia.Interop/FerroKnown.cs",
+      "file": "bindings/dotnet/src/FerroUI.DotNet.Interop/FerroKnown.cs",
       "pattern": "nint weak = FerroImports\\.KnownAs\\(handle, 0\\);[\\s\\S]*?FerroImports\\.KnownAs\\(handle, GCHandle\\.ToIntPtr\\(GCHandle\\.Alloc\\(of, GCHandleType\\.Weak\\)\\)\\);",
       "law": "FerroLean.Bindings.DotNet.KnownObjects.one_object_for_one"
     },
@@ -60905,7 +60911,7 @@
     },
     {
       "id": "dotnet.events_of_ferroui.freed_with_its_subscription",
-      "file": "bindings/dotnet/src/FerroUI.Avalonia.Interop/Generated/FerroManagedCalls.g.cs",
+      "file": "bindings/dotnet/src/FerroUI.DotNet.Interop/Generated/FerroManagedCalls.g.cs",
       "pattern": "FerroEvent\\.Heard, \\(void\\*\\)GCHandle\\.ToIntPtr\\(GCHandle\\.Alloc\\(handler\\)\\), FerroEvent\\.Released\\)",
       "law": "FerroLean.Bindings.DotNet.BoundaryRules.breaches_are_the_named_debts"
     },
@@ -60923,7 +60929,7 @@
     },
     {
       "id": "dotnet.layout_overrides.thrown_by_its_own_call",
-      "file": "bindings/dotnet/src/FerroUI.Avalonia.Interop/FerroElementBridge.cs",
+      "file": "bindings/dotnet/src/FerroUI.DotNet.Interop/FerroElementBridge.cs",
       "pattern": "if \\(s_pending is not null && s_pending\\.Peek\\(\\)\\.Calls >= calls\\) return;\\s*\\(s_pending \\?\\?= new\\(\\)\\)\\.Push\\(",
       "law": "FerroLean.Bindings.DotNet.Refusals.a_call_throws_its_own"
     },
@@ -61073,7 +61079,7 @@
     },
     {
       "id": "dotnet.object_values.serial_is_compared",
-      "file": "bindings/dotnet/src/FerroUI.Avalonia.Interop/FerroHeld.cs",
+      "file": "bindings/dotnet/src/FerroUI.DotNet.Interop/FerroHeld.cs",
       "pattern": "places\\[form\\.Place - 1\\]\\.Serial == form\\.Serial\\) places\\[form\\.Place - 1\\] = default;",
       "law": "FerroLean.Bindings.DotNet.ObjectPlaceResults.a_form_never_finds_another_object"
     },
@@ -61085,19 +61091,19 @@
     },
     {
       "id": "dotnet.object_values.second_property",
-      "file": "bindings/dotnet/src/Avalonia.Base/Runtime/AvaloniaPropertyRuntime.cs",
+      "file": "bindings/dotnet/src/FerroUI.Base/Runtime/FerroPropertyRuntime.cs",
       "pattern": "internal bool NeedsSync => _place\\.Beside != 0;",
       "law": "FerroLean.Bindings.DotNet.BoundaryRules.breaches_are_the_named_debts"
     },
     {
       "id": "dotnet.direct_properties.second_store",
-      "file": "bindings/dotnet/tools/FerroUI.Avalonia.Generator/ElementBinder.cs",
+      "file": "bindings/dotnet/tools/FerroUI.DotNet.Generator/ElementBinder.cs",
       "pattern": "SetAndRaise\\(\\{name\\}Property, ref field, value\\)",
       "law": "FerroLean.Bindings.DotNet.BoundaryRules.breaches_are_the_named_debts"
     },
     {
       "id": "dotnet.sources.one_value_is_one_call",
-      "file": "bindings/dotnet/src/Avalonia.Base/Runtime/AvaloniaObjectRuntime.cs",
+      "file": "bindings/dotnet/src/FerroUI.Base/Runtime/FerroObjectRuntime.cs",
       "pattern": "FerroImports\\.StoreSet\\(owner\\.There, property\\.Slot\\.Address, property\\.Slot\\.Kind, \\(int\\)priority, room, room \\+ 4, &number, &paused\\)",
       "law": "FerroLean.Bindings.DotNet.BoundaryPlaces.every_boundary_has_its_places"
     },
@@ -61115,7 +61121,7 @@
     },
     {
       "id": "dotnet.bindings.asked_for_with_a_number",
-      "file": "bindings/dotnet/src/Avalonia.Base/Runtime/BindingRuntime.cs",
+      "file": "bindings/dotnet/src/FerroUI.Base/Runtime/BindingRuntime.cs",
       "pattern": "property\\.Follow\\(target, binding\\.CreateInstance\\(target, property, null\\), BindingPriority\\.Style, answer\\);",
       "law": "FerroLean.Bindings.DotNet.SourceTable.an_old_number_finds_no_other_source"
     },
@@ -61145,7 +61151,7 @@
     },
     {
       "id": "dotnet.classes.sent_as_numbers",
-      "file": "bindings/dotnet/src/Avalonia.Base/Runtime/CollectionsAndDataRuntime.cs",
+      "file": "bindings/dotnet/src/FerroUI.Base/Runtime/CollectionsAndDataRuntime.cs",
       "pattern": "FerroCalls\\.ClassesSet\\(\\(void\\*\\)owner\\.NativeAddress, names\\);",
       "law": "FerroLean.Bindings.DotNet.BoundaryRules.breaches_are_the_named_debts"
     },
@@ -61164,7 +61170,7 @@
     {
       "id": "dotnet.input.only_for_handlers",
       "file": "bindings/dotnet/native/src/managed_input.rs",
-      "pattern": "change_interest\\(&object, \\|interest\\| if on \\{ interest \\| bit \\}[\\s\\S]{0,140}?if on \\{\\s*ferro_avalonia_listen\\(number, HEARS_ELEMENTS\\);",
+      "pattern": "change_interest\\(&object, \\|interest\\| if on \\{ interest \\| bit \\}[\\s\\S]{0,140}?if on \\{\\s*ferro_dotnet_listen\\(number, HEARS_ELEMENTS\\);",
       "law": "FerroLean.Bindings.DotNet.BoundaryPlaces.every_boundary_has_its_places"
     },
     {
@@ -61175,7 +61181,7 @@
     },
     {
       "id": "dotnet.layout_results.read_in_place",
-      "file": "bindings/dotnet/src/FerroUI.Avalonia.Interop/Generated/FerroManagedCalls.g.cs",
+      "file": "bindings/dotnet/src/FerroUI.DotNet.Interop/Generated/FerroManagedCalls.g.cs",
       "pattern": "DesiredSize\\(nint element\\) \\{ FerroChanges\\.TakeIfPending\\(\\); return ref \\*\\(FerroSize\\*\\)\\(element \\+ s_desiredSize\\);",
       "law": "FerroLean.Bindings.DotNet.OperationLaws.bounds_cost_no_call"
     },
@@ -61229,7 +61235,7 @@
     },
     {
       "id": "dotnet.text.pinned_for_the_call",
-      "file": "bindings/dotnet/src/Avalonia.Base/Runtime/TextRuntime.cs",
+      "file": "bindings/dotnet/src/FerroUI.Base/Runtime/TextRuntime.cs",
       "pattern": "FerroImports\\.TextCreate\\(text, what, of, CollectionsMarshal\\.AsSpan\\(_characters\\)",
       "law": "FerroLean.Bindings.DotNet.LifetimeRules.lifetime_breaches_are_the_named_debts"
     },
@@ -61247,7 +61253,7 @@
     },
     {
       "id": "dotnet.dispatcher.job_stays_in_net",
-      "file": "bindings/dotnet/src/FerroUI.Avalonia.Interop/FerroJobs.cs",
+      "file": "bindings/dotnet/src/FerroUI.DotNet.Interop/FerroJobs.cs",
       "pattern": "public void Place\\(int priority\\)\\s*\\{\\s*FerroTurns\\.Add\\(in _places, priority\\);",
       "law": "FerroLean.Bindings.DotNet.BoundaryPlaces.every_boundary_has_its_places"
     },
@@ -61283,7 +61289,7 @@
     },
     {
       "id": "dotnet.frames.one_commit",
-      "file": "bindings/dotnet/src/FerroUI.Avalonia.Interop/FerroFrameAndDispatcher.cs",
+      "file": "bindings/dotnet/src/FerroUI.DotNet.Interop/FerroFrameAndDispatcher.cs",
       "pattern": "status = FerroNative\\.Api->FrameCommitBytes\\(root, \\(byte\\*\\)records, ByteLength\\);",
       "law": "FerroLean.Bindings.DotNet.BoundaryPlaces.every_boundary_has_its_places"
     },
@@ -61337,7 +61343,7 @@
     },
     {
       "id": "dotnet.sources.refused_value_is_emptied",
-      "file": "bindings/dotnet/src/Avalonia.Base/Runtime/AvaloniaObjectRuntime.cs",
+      "file": "bindings/dotnet/src/FerroUI.Base/Runtime/FerroObjectRuntime.cs",
       "pattern": "else if \\(hasValue\\) Forget\\(owner, room\\);",
       "law": "FerroLean.Bindings.DotNet.ObjectPlaceResults.nothing_is_kept_without_a_copy"
     },
@@ -61494,7 +61500,7 @@
     {
       "id": "dotnet.sets_of_changes.room_then_marked",
       "file": "bindings/dotnet/native/src/shared.rs",
-      "pattern": "if \\(\\*changes\\)\\.count\\.get\\(\\) == \\(\\*changes\\)\\.capacity \\{\\s*check\\(ferro_avalonia_changes_take\\(\\)\\);\\s*\\}\\s*let before = \\(\\*record\\)\\.dirty\\.get\\(\\);\\s*\\(\\*record\\)\\.dirty\\.set\\(before \\| effects\\);\\s*if before != 0 \\{\\s*return;",
+      "pattern": "if \\(\\*changes\\)\\.count\\.get\\(\\) == \\(\\*changes\\)\\.capacity \\{\\s*check\\(ferro_dotnet_changes_take\\(\\)\\);\\s*\\}\\s*let before = \\(\\*record\\)\\.dirty\\.get\\(\\);\\s*\\(\\*record\\)\\.dirty\\.set\\(before \\| effects\\);\\s*if before != 0 \\{\\s*return;",
       "law": "FerroLean.Bindings.DotNet.ChangeTakes.making_room_first_keeps_it"
     },
     {
@@ -61559,7 +61565,7 @@
     },
     {
       "id": "dotnet.bindings.the_parameter_comes_after_the_values",
-      "file": "bindings/dotnet/src/Avalonia.Controls/Runtime/ContentRuntime.cs",
+      "file": "bindings/dotnet/src/FerroUI.Controls/Runtime/ContentRuntime.cs",
       "pattern": "object\\?\\[\\] given = \\[\\.\\. \\(values \\?\\? \\[\\]\\)\\.Take\\(5\\), parameter\\];[\\s\\S]*?9 => given\\[\\(int\\)result->Value\\]",
       "law": "FerroLean.Bindings.DotNet.ValuesByPlace.the_parameter_comes_back_as_well"
     },
@@ -61589,7 +61595,7 @@
     },
     {
       "id": "dotnet.drawing.an_object_goes_at_once",
-      "file": "bindings/dotnet/src/Avalonia.Base/Runtime/DrawingRuntime.cs",
+      "file": "bindings/dotnet/src/FerroUI.Base/Runtime/DrawingRuntime.cs",
       "pattern": "if \\(\\(long\\)known > 0 && \\(isOwn \\|\\| what is not \\(FerroDraw\\.DrawGeometry or FerroDraw\\.PushGeometryClip\\)\\) \\|\\| isOwn && \\(\\(long\\)fill\\.Object > 0 \\|\\| \\(long\\)stroke\\.Object > 0\\)\\) ring\\.Flush\\(\\);",
       "law": "FerroLean.Bindings.DotNet.CommandRing.records_run_in_the_order_they_were_written"
     },
@@ -66320,6 +66326,199 @@
       "law": "FerroLean.Src.Windows.FerroUIUwp.Root.uwp_core_text_range_ordered",
       "pattern": "pub fn normalize_core_text_range\\([\\s\\S]*?\\(s\\.min\\(e\\), s\\.max\\(e\\)\\)",
       "dotall": true
+    },
+    {
+      "id": "src.ferro_ui_progpu.analytic_rounded_border_contract",
+      "file": "src/ProGPU/FerroUI.ProGPU/geometry.rs",
+      "law": "FerroLean.Src.ProGPU.FerroUIProGPU.Root.progpu_analytic_border_and_shared_path_batch_sound",
+      "pattern": "fn detect_rounded_border\\("
+    },
+    {
+      "id": "src.ferro_ui_progpu.shared_path_resource_contract",
+      "file": "src/ProGPU/FerroUI.ProGPU/scene.rs",
+      "law": "FerroLean.Src.ProGPU.FerroUIProGPU.Root.progpu_analytic_border_and_shared_path_batch_sound",
+      "pattern": "pub fn add_path_resource\\([\\s\\S]*?pub fn draw_path_resource\\(",
+      "dotall": true
+    },
+    {
+      "id": "src.ferro_ui_progpu.fast_rrect4_guard_and_shared_path_contract",
+      "file": "src/ProGPU/FerroUI.ProGPU/drawing_context.rs",
+      "law": "FerroLean.Src.ProGPU.FerroUIProGPU.Root.progpu_analytic_border_and_shared_path_batch_sound",
+      "pattern": "fn can_use_fast_rrect4\\([\\s\\S]*?add_path_resource\\(",
+      "dotall": true
+    },
+    {
+      "id": "src.ferro_ui_progpu_rust.analytic_rounded_border_contract",
+      "file": "src/ProGPU/FerroUI.ProGPU.Rust/geometry.rs",
+      "law": "FerroLean.Src.ProGPU.FerroUIProGPURust.Root.progpu_rust_analytic_border_and_shared_path_batch_sound",
+      "pattern": "fn detect_rounded_border\\("
+    },
+    {
+      "id": "src.ferro_ui_progpu_rust.shared_path_resource_contract",
+      "file": "src/ProGPU/FerroUI.ProGPU.Rust/scene.rs",
+      "law": "FerroLean.Src.ProGPU.FerroUIProGPURust.Root.progpu_rust_analytic_border_and_shared_path_batch_sound",
+      "pattern": "pub fn add_path_resource\\([\\s\\S]*?pub fn draw_path_resource\\(",
+      "dotall": true
+    },
+    {
+      "id": "src.ferro_ui_progpu_rust.layer_recovery_contract",
+      "file": "src/ProGPU/FerroUI.ProGPU.Rust/layer.rs",
+      "law": "FerroLean.Src.ProGPU.FerroUIProGPURust.Root.progpu_rust_analytic_border_and_shared_path_batch_sound",
+      "pattern": "inner\\.failed\\.set\\(false\\);"
+    },
+    {
+      "id": "src.ferro_ui_compositor.shape_transform_order_and_zero_scale_guard_contract",
+      "file": "src/FerroUI.Compositor/server/server_composition_shape.rs",
+      "law": "FerroLean.Src.FerroUICompositor.Root.compositor_shape_transform_ellipse_trim_and_keyframe_sound",
+      "pattern": "pub fn shape_transform\\([\\s\\S]*?mat \\*= transform_matrix;[\\s\\S]*?transform\\.m11 == 0\\.0 && transform\\.m12 == 0\\.0 && transform\\.m21 == 0\\.0 && transform\\.m22 == 0\\.0",
+      "dotall": true
+    },
+    {
+      "id": "src.ferro_ui_compositor.trimmed_ellipse_twelve_oclock_contract",
+      "file": "src/FerroUI.Compositor/server/server_composition_geometry.rs",
+      "law": "FerroLean.Src.FerroUICompositor.Root.compositor_shape_transform_ellipse_trim_and_keyframe_sound",
+      "pattern": "let top = Point::new\\(center\\.x, center\\.y - ry\\);[\\s\\S]*?builder\\.begin_figure\\(top, true\\);",
+      "dotall": true
+    },
+    {
+      "id": "src.ferro_ui_compositor.keyframe_zero_interval_guard_contract",
+      "file": "src/FerroUI.Compositor/animations/key_frame_animation_instance.rs",
+      "law": "FerroLean.Src.FerroUICompositor.Root.compositor_shape_transform_ellipse_trim_and_keyframe_sound",
+      "pattern": "if right\\.key <= left\\.key \\{"
+    },
+    {
+      "id": "src.ferro_ui_compositor.controller_progress_animation_revision_contract",
+      "file": "src/FerroUI.Compositor/animations/animation_controller.rs",
+      "law": "FerroLean.Src.FerroUICompositor.Root.compositor_shape_transform_ellipse_trim_and_keyframe_sound",
+      "pattern": "if started && property_name == PROGRESS \\{"
+    },
+    {
+      "id": "src.ferro_ui_controls.progress_ring_hosted_track_hiding_contract",
+      "file": "src/FerroUI.Controls/progress_ring.rs",
+      "law": "FerroLean.Src.FerroUIControls.RootPart03.progress_ring_hosted_template_arcs_visibility_sound",
+      "pattern": "find_as::<Arc>\\(\"PART_Track\"\\)[\\s\\S]*?track\\.set_is_visible\\(!shown\\);",
+      "dotall": true
+    },
+    {
+      "id": "src.ferro_ui_animated_visuals.progress_ring_host_visibility_and_background_contract",
+      "file": "src/FerroUI.AnimatedVisuals/progress_ring_host.rs",
+      "law": "FerroLean.Src.FerroUIAnimatedVisuals.Root.progress_ring_host_active_and_brush_alpha_sound",
+      "pattern": "let active = ring\\.is_active\\(\\) && ring\\.is_effectively_visible\\(\\);"
+    },
+    {
+      "id": "src.ferro_ui_controls.app_builder_with_data_annotations_validation_idempotent",
+      "file": "src/FerroUI.Controls/app_builder.rs",
+      "law": "FerroLean.Src.FerroUIControls.RootFilesPart01.app_builder_with_data_annotations_validation_idempotent",
+      "pattern": "pub fn with_data_annotations_validation\\(&self\\) -> AppBuilder"
+    },
+    {
+      "id": "src.ferro_ui_build_scan.model_notify_data_error_info_field",
+      "file": "src/FerroUI.Build.Scan/model.rs",
+      "law": "FerroLean.Src.FerroUIBuildScan.RootFiles.model_type_kind_discriminants_valid",
+      "pattern": "pub notify_data_error_info: Option<RustType>,"
+    },
+    {
+      "id": "src.ferro_ui_c_api_base.data_annotations_validation_exports",
+      "file": "src/FerroUI.CApi.Base/generated.rs",
+      "law": "FerroLean.Src.FerroUICApiBase.Root.capi_base_generated_enum_roundtrip",
+      "pattern": "pub unsafe extern \"C\" fn ferro_base_email_address\\("
+    },
+    {
+      "id": "src.ferro_ui_c_api_controls.app_builder_with_data_annotations_validation_export",
+      "file": "src/FerroUI.CApi.Controls/generated.rs",
+      "law": "FerroLean.Src.FerroUICApiControls.Root.capi_controls_generated_enum_conversion_sound",
+      "pattern": "pub unsafe extern \"C\" fn ferro_app_builder_with_data_annotations_validation\\("
+    },
+    {
+      "id": "src.ferro_ui_pro_gpu_rust.dxbc_cache_sm51_binding_and_key_contract",
+      "file": "src/ProGPU/FerroUI.ProGPU.Rust/dxbc_cache.rs",
+      "law": "FerroLean.Src.ProGPU.FerroUIProGPURust.RootFilesPart02.dxbc_cache_sm51_binding_and_key_contract",
+      "pattern": "pub\\(crate\\) fn hlsl_options_for_layout\\("
+    },
+    {
+      "id": "src.ferro_ui_pro_gpu_rust.dxbc_libraries_fdz_magic_and_slice_contract",
+      "file": "src/ProGPU/FerroUI.ProGPU.Rust/dxbc_libraries.rs",
+      "law": "FerroLean.Src.ProGPU.FerroUIProGPURust.RootFilesPart02.dxbc_libraries_fdz_magic_and_slice_contract",
+      "pattern": "pub fn register_dxbc_libraries\\("
+    },
+    {
+      "id": "src.ferro_ui_uwp.composition_surface_swapchain_panel_lifecycle_contract",
+      "file": "src/Windows/FerroUI.Uwp/composition_surface.rs",
+      "law": "FerroLean.Src.Windows.FerroUIUwp.RootFiles.composition_surface_swapchain_panel_lifecycle_contract",
+      "pattern": "pub const SWAP_CHAIN_PANEL_DESCRIPTOR: &str = \"SwapChainPanel\";"
+    },
+    {
+      "id": "src.ferro_ui_progpu.windows_swapchain_panel_surface_contract",
+      "file": "src/ProGPU/FerroUI.ProGPU/window_surface.rs",
+      "law": "FerroLean.Src.ProGPU.FerroUIProGPU.Root.progpu_windows_surface_descriptor_sound",
+      "pattern": "matches!\\(descriptor, Some\\(\"HWND\"\\) \\| Some\\(\"SwapChainPanel\"\\)\\)"
+    },
+    {
+      "id": "src.ferro_ui_direct2d.core_window_dispatch_and_dynamic_dcomp_contract",
+      "file": "src/Windows/FerroUI.Direct2D/presentation.rs",
+      "law": "FerroLean.Src.Windows.FerroUIDirect2D.Root.direct2d_core_window_and_teardown_sound",
+      "pattern": "fn classify_handle_descriptor\\([\\s\\S]*?Some\\(\"CoreWindow\"\\) => Some\\(SurfaceHandleKind::CoreWindow\\)",
+      "dotall": true
+    },
+    {
+      "id": "src.ferro_ui_direct2d.native_core_window_no_set_root_null_contract",
+      "file": "src/Windows/FerroUI.Direct2D/native.cpp",
+      "law": "FerroLean.Src.Windows.FerroUIDirect2D.Root.direct2d_core_window_and_teardown_sound",
+      "pattern": "API Ptr d2_window_core_window\\(intptr_t core_window\\)"
+    },
+    {
+      "id": "src.ferro_ui_windowing_contracts.i_windowing_platform_supports_windows",
+      "file": "src/FerroUI.Windowing.Contracts/platform/i_windowing_platform.rs",
+      "law": "FerroLean.Src.FerroUIWindowingContracts.ModuleFilesPart03.platform_windowing_supports_windows_capability_gate",
+      "pattern": "fn supports_windows\\(&self\\) -> bool"
+    },
+    {
+      "id": "src.ferro_ui_windowing_contracts.platform_manager_supports_windows",
+      "file": "src/FerroUI.Windowing.Contracts/platform/platform_manager.rs",
+      "law": "FerroLean.Src.FerroUIWindowingContracts.ModuleFilesPart03.platform_windowing_supports_windows_capability_gate",
+      "pattern": "pub fn supports_windows\\(\\) -> bool"
+    },
+    {
+      "id": "src.ferro_ui_controls.platform_manager_can_make_supports_windows",
+      "file": "src/FerroUI.Controls/platform/platform_manager.rs",
+      "law": "FerroLean.Src.FerroUIControls.PlatformFilesPart02.platform_manager_can_make_requires_window_support",
+      "pattern": "!platform\\.supports_windows\\(\\)"
+    },
+    {
+      "id": "src.ferro_ui_browser.windowing_platform_supports_windows",
+      "file": "src/Browser/FerroUI.Browser/windowing_platform.rs",
+      "law": "FerroLean.Src.Browser.FerroUIBrowser.RootFilesPart02.browser_window_capability_and_downcast_invariants",
+      "pattern": "fn supports_windows\\(&self\\) -> bool"
+    },
+    {
+      "id": "src.ferro_ui_browser.browser_window_impl_downcasts",
+      "file": "src/Browser/FerroUI.Browser/browser_window_impl.rs",
+      "law": "FerroLean.Src.Browser.FerroUIBrowser.RootFilesPart02.browser_window_capability_and_downcast_invariants",
+      "pattern": "fn as_window_base_impl\\(&self\\) -> Option<&dyn IWindowBaseImpl>"
+    },
+    {
+      "id": "src.ferro_ui_browser.browser_windows_popup_opener_resolution",
+      "file": "src/Browser/FerroUI.Browser/webapp/modules/ferroui/browserWindows.ts",
+      "law": "FerroLean.Src.Browser.FerroUIBrowser.RootFilesPart02.browser_window_capability_and_downcast_invariants",
+      "pattern": "private static resolvePopupOpener\\("
+    },
+    {
+      "id": "src.ferro_ui_android.stubs_supports_windows_false",
+      "file": "src/Android/FerroUI.Android/stubs.rs",
+      "law": "FerroLean.Src.Android.FerroUIAndroid.RootFiles.android_windowing_platform_stub_reports_no_windows",
+      "pattern": "fn supports_windows\\(&self\\) -> bool"
+    },
+    {
+      "id": "src.ferro_ui_ios.stubs_supports_windows_false",
+      "file": "src/iOS/FerroUI.iOS/stubs.rs",
+      "law": "FerroLean.Src.IOS.FerroUIIOS.RootFiles.ios_windowing_platform_stub_reports_no_windows",
+      "pattern": "fn supports_windows\\(&self\\) -> bool"
+    },
+    {
+      "id": "src.ferro_ui_c_api_controls.supports_windows_exports",
+      "file": "src/FerroUI.CApi.Controls/generated.rs",
+      "law": "FerroLean.Src.FerroUICApiControls.Root.capi_controls_supports_windows_exports_fail_closed",
+      "pattern": "pub unsafe extern \"C\" fn ferro_platform_manager_supports_windows\\("
     }
   ]
 }

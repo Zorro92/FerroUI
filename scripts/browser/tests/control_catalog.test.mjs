@@ -74,7 +74,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { SPLASH_PROBE, open, run, assert, sleep, splashFrames } from "../harness.mjs";
+import { SPLASH_PROBE, open, run, assert, sleep, splashFrames, decodePng } from "../harness.mjs";
 import {
     DRAWER_EDGE, STATE_TIMEOUT, TITLE_BAR_HEIGHT, TOUR, TOUR_SIZE, describe, drive, inContent, inDrawer, isPaneToggle, navigate,
     pairs, settled, visit, waitUntilReady
@@ -497,6 +497,440 @@ check("text typed into a text box becomes its text", async (page) => {
     await page.find("Text: Ferro ", inContent);
     assert(page.errors.length === 0, `errors were logged:\n${page.errors.join("\n")}`);
 });
+
+check("dragging the Composition overview splitter redraws cleanly without renderer errors", async (page) => {
+    await visit(page, { section: "Composition", name: "Composition overview" }, LARGER_SIZE.height);
+    const resizeMe = await page.element(
+        "the Composition overview Resize me label is shown",
+        (e) => e.text === "Resize me" && e.x >= DRAWER_EDGE,
+    );
+    const startY = Math.round(resizeMe.y + 120);
+    let grabbed = false;
+    for (let probeX = Math.round(resizeMe.x - 50); probeX <= Math.round(resizeMe.x - 10) && !grabbed; probeX += 5) {
+        await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: probeX, y: startY });
+        await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: probeX, y: startY, button: "left", buttons: 1, clickCount: 1 });
+        await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: probeX - 120, y: startY, button: "left", buttons: 1 });
+        await sleep(60);
+        const moved = (await page.state()).elements.find((e) => e.text === "Resize me" && e.x >= DRAWER_EDGE);
+        if (moved && Math.abs(moved.x - resizeMe.x) >= 10) {
+            grabbed = true;
+            for (const targetX of [DRAWER_EDGE + 160, DRAWER_EDGE + 320, Math.round(resizeMe.x - 80), DRAWER_EDGE + 220]) {
+                await page.send("Input.dispatchMouseEvent", {
+                    type: "mouseMoved",
+                    x: targetX,
+                    y: startY,
+                    button: "left",
+                    buttons: 1,
+                });
+                await sleep(30);
+            }
+            await page.send("Input.dispatchMouseEvent", {
+                type: "mouseReleased",
+                x: DRAWER_EDGE + 220,
+                y: startY,
+                button: "left",
+                buttons: 0,
+                clickCount: 1,
+            });
+        } else {
+            await page.send("Input.dispatchMouseEvent", {
+                type: "mouseReleased",
+                x: probeX - 120,
+                y: startY,
+                button: "left",
+                buttons: 0,
+                clickCount: 1,
+            });
+        }
+    }
+    assert(grabbed, `could not grab Composition overview GridSplitter near Resize me at x=${resizeMe.x}`);
+    await page.drawn();
+    await sleep(250);
+    const picture = await page.screenshot(undefined, { x: 0, y: 0, ...LARGER_SIZE });
+    const colours = distinctColours(picture, {
+        x: DRAWER_EDGE + 10,
+        y: TITLE_BAR_HEIGHT + 10,
+        width: LARGER_SIZE.width - DRAWER_EDGE - 20,
+        height: LARGER_SIZE.height - TITLE_BAR_HEIGHT - 20,
+    });
+    assert(colours >= 16, `Composition overview content area looks blank after dragging splitter (${colours} colours)`);
+    assert(page.errors.length === 0, `errors were logged while dragging splitter:\n${page.errors.join("\n")}`);
+    assert(!page.log.some((line) => line.includes("a layer was not drawn") || line.includes("status 3")),
+        `renderer error logged while dragging splitter:\n${page.log.slice(-12).join("\n")}`);
+}, { size: LARGER_SIZE });
+
+check("ProgressRing animates inside its bounds and starts determinate arcs at 12 o'clock", async (page) => {
+    await visit(page, { section: "Status & Feedback", name: "ProgressRing" }, LARGER_SIZE.height);
+    const state = await page.until(
+        "ProgressRing page shows all 6 progress rings",
+        (s) => !s.navigating && s.elements.filter((e) => e.type === "ProgressRing" && e.x >= DRAWER_EDGE).length >= 6,
+    );
+    const centerY = (e) => e.y + e.height / 2;
+    const rings = state.elements
+        .filter((e) => e.type === "ProgressRing" && e.x >= DRAWER_EDGE)
+        .sort((a, b) => (Math.abs(centerY(a) - centerY(b)) > 20 ? centerY(a) - centerY(b) : a.x - b.x));
+    assert(rings.length === 6, `expected 6 ProgressRings on ProgressRingPage, got ${rings.length}: ${JSON.stringify(rings)}`);
+    const [indetSmall, indetLarge, detSmall, detLarge, colourGreen, colourOrange] = rings;
+
+    // Sample pixel counts matching an ink predicate inside a CSS rectangle (accounting for DPR).
+    const sampleCount = (picture, dpr, rect, match) => {
+        const x0 = Math.max(0, Math.floor(rect.x * dpr));
+        const y0 = Math.max(0, Math.floor(rect.y * dpr));
+        const x1 = Math.min(picture.width, Math.ceil((rect.x + rect.width) * dpr));
+        const y1 = Math.min(picture.height, Math.ceil((rect.y + rect.height) * dpr));
+        let n = 0;
+        for (let y = y0; y < y1; y++) {
+            for (let x = x0; x < x1; x++) {
+                if (match(picture.pixel(x, y))) { n++; }
+            }
+        }
+        return n;
+    };
+    const snapshotBox = (picture, dpr, ring) => {
+        const x0 = Math.max(0, Math.floor(ring.x * dpr));
+        const y0 = Math.max(0, Math.floor(ring.y * dpr));
+        const x1 = Math.min(picture.width, Math.ceil((ring.x + ring.width) * dpr));
+        const y1 = Math.min(picture.height, Math.ceil((ring.y + ring.height) * dpr));
+        const out = [];
+        for (let y = y0; y < y1; y++) {
+            for (let x = x0; x < x1; x++) {
+                const [r, g, b] = picture.pixel(x, y);
+                out.push(r, g, b);
+            }
+        }
+        return out;
+    };
+    const isAccentBlue = ([r, g, b]) => b > 140 && b > r + 40;
+    const isGreen = ([r, g, b]) => g > 90 && g > r + 35 && g > b + 35;
+    const isOrangeRed = ([r, g, b]) => r > 180 && r > g + 70 && r > b + 110;
+    const isNeutralGrayTrack = ([r, g, b]) => r > 170 && r < 235 && Math.abs(r - g) < 12 && Math.abs(g - b) < 12;
+
+    const { dpr } = await page.canvasSize();
+    const frames = [];
+    for (let i = 0; i < 5; i++) {
+        await page.drawn();
+        frames.push(await page.screenshot(undefined, { x: 0, y: 0, ...LARGER_SIZE }));
+        if (i < 4) { await sleep(180); }
+    }
+
+    // 1. Every indeterminate ring must remain visible inside its target box on every frame,
+    //    animate across frames, and never spill coloured pixels into the surrounding gutter.
+    for (const [label, ring, match] of [
+        ["indeterminate 32x32", indetSmall, isAccentBlue],
+        ["indeterminate 60x60", indetLarge, isAccentBlue],
+        ["indeterminate OrangeRed", colourOrange, isOrangeRed],
+    ]) {
+        const counts = frames.map((pic) => sampleCount(pic, dpr, ring, match));
+        for (let i = 0; i < counts.length; i++) {
+            assert(counts[i] > 0, `${label} disappeared in frame ${i} (counts=${JSON.stringify(counts)}, box=${JSON.stringify(ring)})`);
+        }
+        let maxPixelDiff = 0;
+        const first = snapshotBox(frames[0], dpr, ring);
+        for (let i = 1; i < frames.length; i++) {
+            const cur = snapshotBox(frames[i], dpr, ring);
+            let diff = 0;
+            for (let k = 0; k < Math.min(first.length, cur.length); k += 3) {
+                if (Math.abs(first[k] - cur[k]) + Math.abs(first[k + 1] - cur[k + 1]) + Math.abs(first[k + 2] - cur[k + 2]) > 45) {
+                    diff++;
+                }
+            }
+            if (diff > maxPixelDiff) { maxPixelDiff = diff; }
+        }
+        assert(maxPixelDiff > 5, `${label} did not animate across 5 frames (maxPixelDiff=${maxPixelDiff})`);
+        // Strip 4..10 px above and below the ring must have zero spilled ring-coloured pixels.
+        for (const strip of [
+            { x: ring.x, y: ring.y - 10, width: ring.width, height: 6 },
+            { x: ring.x, y: ring.y + ring.height + 4, width: ring.width, height: 6 },
+        ]) {
+            const spilled = frames.reduce((sum, pic) => sum + sampleCount(pic, dpr, strip, match), 0);
+            assert(spilled === 0, `${label} spilled ${spilled} pixels outside target bounds into ${JSON.stringify(strip)}`);
+        }
+    }
+
+    // 2. Determinate rings must start at 12 o'clock sweeping clockwise:
+    //    - Value=35 (126° clockwise): top-right has blue ink; top-left & bottom-left have none.
+    const pic = frames[frames.length - 1];
+    for (const [label, ring] of [["determinate 32x32", detSmall], ["determinate 60x60", detLarge]]) {
+        const halfW = ring.width / 2;
+        const halfH = ring.height / 2;
+        const topRight = sampleCount(pic, dpr, { x: ring.x + halfW + 1, y: ring.y, width: halfW - 1, height: halfH }, isAccentBlue);
+        const topLeft = sampleCount(pic, dpr, { x: ring.x, y: ring.y, width: halfW - 3, height: halfH - 2 }, isAccentBlue);
+        const bottomLeft = sampleCount(pic, dpr, { x: ring.x, y: ring.y + halfH + 2, width: halfW - 3, height: halfH - 2 }, isAccentBlue);
+        assert(topRight > 10, `${label} (Value=35) must start at 12 o'clock and cover top-right quadrant (got ${topRight})`);
+        assert(topLeft === 0 && bottomLeft === 0,
+            `${label} (Value=35) must stay in 12..4:12 o'clock, not start at 3 o'clock (topLeft=${topLeft}, bottomLeft=${bottomLeft})`);
+    }
+    //    - Colours green ring (Value=70, Background=LightGray, 252° clockwise from 12 o'clock):
+    //      top-right, bottom-right, and bottom-left are green; upper-left near 10:30 shows gray track, no green.
+    {
+        const halfW = colourGreen.width / 2;
+        const halfH = colourGreen.height / 2;
+        const tr = sampleCount(pic, dpr, { x: colourGreen.x + halfW + 1, y: colourGreen.y, width: halfW - 1, height: halfH }, isGreen);
+        const br = sampleCount(pic, dpr, { x: colourGreen.x + halfW + 1, y: colourGreen.y + halfH, width: halfW - 1, height: halfH }, isGreen);
+        const bl = sampleCount(pic, dpr, { x: colourGreen.x, y: colourGreen.y + halfH, width: halfW, height: halfH }, isGreen);
+        const tlPatch = { x: colourGreen.x, y: colourGreen.y + 3, width: halfW - 4, height: halfH - 6 };
+        const tlGreen = sampleCount(pic, dpr, tlPatch, isGreen);
+        const tlTrack = sampleCount(pic, dpr, tlPatch, isNeutralGrayTrack);
+        assert(tr > 10 && br > 10 && bl > 10, `green Value=70 ring missing expected clockwise quadrants (tr=${tr}, br=${br}, bl=${bl})`);
+        assert(tlGreen === 0, `green Value=70 ring must leave 8:24..12 o'clock uncovered, got ${tlGreen} green px in top-left`);
+        assert(tlTrack > 5, `green Value=70 ring missing LightGray background track in uncovered top-left (${tlTrack} px)`);
+    }
+
+    // 3. Unchecking IsActive hides both indeterminate rings; re-checking restores them.
+    const checkbox = await page.find("IsActive", inContent);
+    await page.clickElement(checkbox);
+    await page.drawn();
+    await sleep(150);
+    const inactivePic = await page.screenshot(undefined, { x: 0, y: 0, ...LARGER_SIZE });
+    assert(sampleCount(inactivePic, dpr, indetSmall, isAccentBlue) === 0, "indeterminate 32x32 stayed visible when IsActive=false");
+    assert(sampleCount(inactivePic, dpr, indetLarge, isAccentBlue) === 0, "indeterminate 60x60 stayed visible when IsActive=false");
+    await page.clickElement(checkbox);
+    await page.drawn();
+    await sleep(150);
+    const reactivatedPic = await page.screenshot(undefined, { x: 0, y: 0, ...LARGER_SIZE });
+    assert(sampleCount(reactivatedPic, dpr, indetSmall, isAccentBlue) > 0, "indeterminate 32x32 did not reappear when IsActive=true");
+    assert(sampleCount(reactivatedPic, dpr, indetLarge, isAccentBlue) > 0, "indeterminate 60x60 did not reappear when IsActive=true");
+
+    assert(page.errors.length === 0, `errors were logged on ProgressRing page:\n${page.errors.join("\n")}`);
+    assert(!page.log.some((line) => line.includes("a layer was not drawn") || line.includes("status 3")),
+        `renderer error logged on ProgressRing page:\n${page.log.slice(-12).join("\n")}`);
+}, { size: LARGER_SIZE });
+
+check("Data Validation displays DataAnnotations and setter exception errors and clears them when valid", async (page) => {
+    await visit(page, { section: "Status & Feedback", name: "Data Validation" }, LARGER_SIZE.height);
+    await page.until(
+        "Data Validation text boxes are shown",
+        (s) => !s.navigating
+            && s.elements.some((e) => e.name === "Email1" && inContent(e))
+            && s.elements.some((e) => e.name === "Email2" && inContent(e))
+            && s.elements.some((e) => e.name === "SetterException" && inContent(e)),
+    );
+
+    const byName = (s, name) => s.elements.find((e) => e.name === name && inContent(e));
+    const expectedEmailErr = "The DataAnnotationsSample field is not a valid e-mail address.";
+    const expectedEmail2Err = `Error: ${expectedEmailErr}`;
+    const expectedSetterErrSub = "Give me 5 or more letter please :-) (Parameter 'value')";
+
+    const isErrorRed = ([r, g, b]) => r > 150 && r > g + 70 && r > b + 70;
+    const countRedPixels = (picture, dpr, rect) => {
+        const x0 = Math.max(0, Math.floor((rect.x - 2) * dpr));
+        const y0 = Math.max(0, Math.floor((rect.y - 2) * dpr));
+        const x1 = Math.min(picture.width, Math.ceil((rect.x + rect.width + 2) * dpr));
+        const y1 = Math.min(picture.height, Math.ceil((rect.y + rect.height + 2) * dpr));
+        let n = 0;
+        for (let y = y0; y < y1; y++) {
+            for (let x = x0; x < x1; x++) {
+                if (isErrorRed(picture.pixel(x, y))) { n++; }
+            }
+        }
+        return n;
+    };
+
+    // 1. Typing an invalid email into Email1 marks both Email1 and Email2 with DataAnnotations errors.
+    const email1 = await page.element("Email1 is hittable", (e) => e.name === "Email1" && inContent(e));
+    await page.clickElement(email1);
+    await page.until("Email1 has focus", (s) => s.focus?.type === "TextBox");
+    await page.type("dfg");
+    let state = await page.until(
+        "Email1 and Email2 both show DataAnnotations validation errors",
+        (s) => {
+            const e1 = byName(s, "Email1");
+            const e2 = byName(s, "Email2");
+            return e1?.text === "dfg" && e2?.text === "dfg"
+                && e1.hasError && e2.hasError
+                && s.elements.some((e) => e.text === expectedEmailErr && inContent(e))
+                && s.elements.some((e) => e.text === expectedEmail2Err && inContent(e));
+        },
+    );
+    assert(byName(state, "Email1").errors.includes(expectedEmailErr),
+        `Email1 errors mismatch: ${JSON.stringify(byName(state, "Email1").errors)}`);
+    assert(byName(state, "Email2").errors.includes(expectedEmail2Err),
+        `Email2 errors mismatch: ${JSON.stringify(byName(state, "Email2").errors)}`);
+
+    // 2. Typing < 5 chars into SetterException triggers ExceptionValidationPlugin + TooltipDataValidationErrors.
+    const setter = await page.element("SetterException is hittable", (e) => e.name === "SetterException" && inContent(e));
+    await page.clickElement(setter);
+    await page.until("SetterException has focus", (s) => s.focus?.type === "TextBox" && (s.focus?.text === null || s.focus?.text === ""));
+    await page.type("abc");
+    state = await page.until(
+        "SetterException shows error icon and converted exception error",
+        (s) => {
+            const sx = byName(s, "SetterException");
+            return sx?.text === "abc"
+                && sx.hasError
+                && s.elements.some((e) => e.name === "InlineErrorIcon" && inContent(e));
+        },
+    );
+    assert(byName(state, "SetterException").errors.some((e) => e.startsWith("Huh, there was an Exception:") && e.includes(expectedSetterErrSub)),
+        `SetterException errors mismatch: ${JSON.stringify(byName(state, "SetterException").errors)}`);
+
+    // Verify rendered red error pixels on all 3 controls (and optionally capture visual verification PNG).
+    await page.drawn();
+    const { dpr } = await page.canvasSize();
+    const errShot = await page.screenshot(process.env.DATA_VALIDATION_SCREENSHOT || undefined, { x: 0, y: 0, ...LARGER_SIZE });
+    for (const name of ["Email1", "Email2", "SetterException"]) {
+        const box = byName(state, name);
+        const red = countRedPixels(errShot, dpr, box);
+        assert(red > 15, `${name} should render critical red error visuals (got ${red} red px in ${JSON.stringify(box)})`);
+    }
+
+    // 3. Completing SetterException to >= 5 chars clears its error and hides InlineErrorIcon.
+    await page.type("de");
+    await page.until(
+        "SetterException clears its error when length reaches 5",
+        (s) => {
+            const sx = byName(s, "SetterException");
+            return sx?.text === "abcde"
+                && !sx.hasError
+                && !s.elements.some((e) => e.name === "InlineErrorIcon" && inContent(e));
+        },
+    );
+
+    // 4. Making Email1 a valid e-mail clears errors on both Email1 and Email2.
+    // Click the text input region at the top of Email1 (its full bounds also include the inline error message below).
+    const email1Again = await page.element("Email1 is hittable", (e) => e.name === "Email1" && inContent(e));
+    await page.click(Math.round(email1Again.x + 20), Math.round(email1Again.y + 16));
+    await page.until("Email1 has focus again", (s) => s.focus?.type === "TextBox" && s.focus?.text === "dfg");
+    await page.press("End");
+    await page.type("@example.com");
+    await page.until(
+        "Email1 and Email2 clear errors when email is valid",
+        (s) => {
+            const e1 = byName(s, "Email1");
+            const e2 = byName(s, "Email2");
+            return e1?.text === "dfg@example.com" && e2?.text === "dfg@example.com"
+                && !e1.hasError && !e2.hasError
+                && !s.elements.some((e) => e.text === expectedEmailErr && inContent(e))
+                && !s.elements.some((e) => e.text === expectedEmail2Err && inContent(e));
+        },
+    );
+
+    assert(page.errors.length === 0, `errors were logged on Data Validation page:\n${page.errors.join("\n")}`);
+}, { size: LARGER_SIZE });
+
+check("Dialogs: window dialogs open, render, close and reopen without Invalid Owner", async (page) => {
+    const withTimeout = (label, promise, ms = 20_000) => Promise.race([
+        promise,
+        sleep(ms).then(() => { throw new Error(`timed out after ${ms} ms in Dialogs step: ${label}`); }),
+    ]);
+    const findPopupTargets = async () => {
+        const res = await withTimeout("Target.getTargets", page.browserSend("Target.getTargets"));
+        return (res?.targetInfos ?? []).filter((t) => t.type === "page" && Boolean(t.openerId));
+    };
+    const waitForPopups = async (expectedCount, label = "", timeout = 20_000) => {
+        for (const end = Date.now() + timeout; Date.now() < end; await sleep(100)) {
+            const popups = await findPopupTargets();
+            if (popups.length === expectedCount) { return popups; }
+        }
+        throw new Error(`expected ${expectedCount} popup target(s)${label ? ` (${label})` : ""}, got ${(await findPopupTargets()).length}`);
+    };
+    const inspectPopup = async (targetId, label = "popup") => {
+        const attached = await withTimeout(`attach ${label}`, page.send("Target.attachToTarget", { targetId, flatten: true }));
+        assert(!attached.error && attached.sessionId, `failed to attach ${label}: ${JSON.stringify(attached)}`);
+        const sid = attached.sessionId;
+        await withTimeout(`Runtime.enable ${label}`, page.send("Runtime.enable", {}, sid));
+        await withTimeout(`Page.enable ${label}`, page.send("Page.enable", {}, sid));
+        try {
+            let hasCanvas = false;
+            for (const end = Date.now() + 15_000; Date.now() < end; await sleep(100)) {
+                const res = await withTimeout(`canvas check ${label}`, page.send("Runtime.evaluate", {
+                    expression: "Boolean(document.querySelector('canvas'))",
+                    returnByValue: true,
+                }, sid));
+                if (res?.result?.value === true) { hasCanvas = true; break; }
+            }
+            assert(hasCanvas, `${label} must render a <canvas>`);
+            await sleep(250);
+            let png;
+            for (const end = Date.now() + 15_000; Date.now() < end; await sleep(200)) {
+                const shot = await withTimeout(`screenshot ${label}`, page.send("Page.captureScreenshot", { format: "png" }, sid));
+                if (shot?.data) {
+                    png = decodePng(Buffer.from(shot.data, "base64"));
+                    if (distinctColours(png) >= 3) { break; }
+                }
+            }
+            assert(png && distinctColours(png) >= 3, `${label} rendered too few colours (${png ? distinctColours(png) : 0})`);
+            return { width: png.width, height: png.height };
+        } finally {
+            await withTimeout(`detach ${label}`, page.send("Target.detachFromTarget", { sessionId: sid }), 5_000).catch(() => {});
+        }
+    };
+
+    await navigate(page, "Status & Feedback");
+    await navigate(page, "Dialogs");
+
+    const expander = await page.find("Window dialogs", inContent);
+    await page.clickElement(expander);
+    await page.drawn();
+
+    // 1. Open and close DecoratedWindow, then open Dialog, close it, and reopen Dialog.
+    for (const buttonName of ["DecoratedWindow", "Dialog", "DecoratedWindowDialog", "DialogNoTaskbar", "OwnedWindow", "OwnedWindowNoTaskbar", "Dialog"]) {
+        const btn = await page.element(`${buttonName} button`, (e) => e.name === buttonName && inContent(e));
+        await page.clickElement(btn);
+        const popups = await waitForPopups(1, buttonName);
+        await inspectPopup(popups[0].targetId, buttonName);
+        await withTimeout(`close ${buttonName}`, page.browserSend("Target.closeTarget", { targetId: popups[0].targetId }));
+        await waitForPopups(0, `close ${buttonName}`);
+        await page.drawn();
+    }
+
+    // 1b. Open Dialog, open a nested Dialog from inside it (exercises BrowserWindowImpl::as_window_base_impl
+    // and popup-opener userActivation forwarding), then close both via their in-window "Click to close" buttons.
+    const clickPopupAt = async (targetId, x, y, label) => {
+        const attached = await withTimeout(`attach ${label}`, page.send("Target.attachToTarget", { targetId, flatten: true }));
+        assert(!attached.error && attached.sessionId, `failed to attach ${label}: ${JSON.stringify(attached)}`);
+        const sid = attached.sessionId;
+        try {
+            await withTimeout(`mouseMoved ${label}`, page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y }, sid));
+            await withTimeout(`mousePressed ${label}`, page.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 }, sid));
+            // Clicking "Click to close" closes the popup synchronously inside pointerup, which may
+            // detach the DevTools target session before Input.dispatchMouseEvent replies.
+            await withTimeout(`mouseReleased ${label}`, page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 }, sid));
+        } finally {
+            await withTimeout(`detach ${label}`, page.send("Target.detachFromTarget", { sessionId: sid }), 5_000).catch(() => {});
+        }
+    };
+    {
+        const dialogBtn = await page.element("Dialog button (nested)", (e) => e.name === "Dialog" && inContent(e));
+        await page.clickElement(dialogBtn);
+        const [first] = await waitForPopups(1, "nested outer");
+        const firstBox = await inspectPopup(first.targetId, "nested outer");
+        await clickPopupAt(first.targetId, Math.round(firstBox.width / 2), 68, "open nested Dialog");
+        const twoPopups = await waitForPopups(2, "nested inner");
+        const second = twoPopups.find((p) => p.targetId !== first.targetId);
+        const secondBox = await inspectPopup(second.targetId, "nested inner");
+        await clickPopupAt(second.targetId, Math.round(secondBox.width / 2), 36, "close nested inner");
+        await waitForPopups(1, "after closing nested inner");
+        await clickPopupAt(first.targetId, Math.round(firstBox.width / 2), 36, "close nested outer");
+        await waitForPopups(0, "after closing nested outer");
+        await page.drawn();
+    }
+
+    // 2. Popup-blocker fallback: Dialog opens as an in-page overlay, closes via '×', and reopens cleanly.
+    await page.evaluate("globalThis.__origOpen = window.open; window.open = () => null;");
+    try {
+        const dialogBtn = await page.element("Dialog button (overlay)", (e) => e.name === "Dialog" && inContent(e));
+        for (let attempt = 1; attempt <= 2; attempt++) {
+            await page.clickElement(dialogBtn);
+            await page.waitFor("document.querySelectorAll('.ferroui-overlay-window').length === 1", 10_000);
+            await page.waitFor("Boolean(document.querySelector('.ferroui-overlay-window canvas'))", 10_000);
+            const closeRect = await page.evaluate(`(() => {
+                const btn = document.querySelector(".ferroui-overlay-titlebar button[title='Close']");
+                if (!btn) return null;
+                const r = btn.getBoundingClientRect();
+                return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+            })()`);
+            assert(closeRect !== null, `expected overlay close button on attempt ${attempt}`);
+            await page.click(closeRect.x, closeRect.y);
+            await page.waitFor("document.querySelectorAll('.ferroui-overlay-window').length === 0", 10_000);
+            await page.drawn();
+        }
+    } finally {
+        await page.evaluate("if (globalThis.__origOpen) { window.open = globalThis.__origOpen; delete globalThis.__origOpen; }");
+    }
+
+    assert(page.errors.length === 0, `errors were logged on Dialogs page:\n${page.errors.join("\n")}`);
+}, { size: LARGER_SIZE });
 
 // --- a phone ---------------------------------------------------------------------------------------
 

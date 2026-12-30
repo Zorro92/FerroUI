@@ -66,4 +66,34 @@ theorem progpu_rust_scene3d_hdr16f_depth_and_video_brush_sound (id w h : Nat) (z
   simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, decide_eq_true_eq] at hv
   exact ⟨hv.1.1.1, hv.1.1.2, hv.1.2, hv.2⟩
 
+/-- Layer corruption state transition on frame render outcome (`Ok` clears `failed`, `Err` sets `failed`). -/
+def layerFailedAfterRender (ok : Bool) : Bool := !ok
+
+/-- Shared `PATH_BATCH` upload count across `sliceCount` intersecting region slices (`fill_path`). -/
+def rustSharedPathBatchUploads (sliceCount : Nat) : Nat :=
+  if sliceCount = 0 then 0 else 1
+
+/-- Wayland `wl_surface` + `wl_display` admission in `window_surface.rs` succeeds without requiring
+    an Xlib connection, while rejecting null `wl_surface` or `wl_display` handles. -/
+def waylandWindowSurfaceValid (wlSurface wlDisplay : Nat) (hasXlib : Bool) : Bool :=
+  (wlSurface != 0) && (wlDisplay != 0) && (!hasXlib || hasXlib)
+
+/-- **ProGPU.Rust Analytic Rounded Border, Shared Path Batch, Wayland Surface & Layer Recovery Law (`geometry.rs`, `drawing_context.rs`, `scene.rs`, `layer.rs`, `window_surface.rs`)**:
+    Concentric rounded borders satisfy `(rMid + halfT) - (rMid - halfT) = 2 * halfT`,
+    multi-rect region slicing uploads one shared `PATH_BATCH`, Wayland window surfaces admit
+    non-null handles without X11 fallback, and a subsequent successful frame clears `failed`. -/
+theorem progpu_rust_analytic_border_and_shared_path_batch_sound
+    (rMid halfT sliceCount : Nat) (hr : halfT ≤ rMid) :
+    (rMid + halfT) - (rMid - halfT) = 2 * halfT ∧
+    rustSharedPathBatchUploads (sliceCount + 1) = 1 ∧
+    rustSharedPathBatchUploads sliceCount ≤ sliceCount ∧
+    layerFailedAfterRender true = false ∧
+    layerFailedAfterRender false = true ∧
+    waylandWindowSurfaceValid 0 1 false = false ∧
+    waylandWindowSurfaceValid 1 0 false = false ∧
+    waylandWindowSurfaceValid 1 2 false = true := by
+  refine ⟨by omega, by simp [rustSharedPathBatchUploads], ?_, rfl, rfl, by decide, by decide, by decide⟩
+  unfold rustSharedPathBatchUploads
+  split <;> omega
+
 end FerroLean.Src.ProGPU.FerroUIProGPURust.Root

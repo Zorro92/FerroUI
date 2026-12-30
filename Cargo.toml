@@ -732,6 +732,7 @@ wgpu = { version = "=30.0.1", default-features = false, features = ["std", "wgsl
 # wgpu 31 for the pure-Rust ProGPU backend (`ferroui-progpu-rust` and `progpu`, including
 # wgpu 31 ray tracing pipelines and hardware ray queries), kept independent of `vello`'s wgpu 30 pin.
 wgpu31 = { package = "wgpu", version = "=31.0.1", default-features = false, features = ["std", "wgsl", "metal"] }
+naga31 = { package = "naga", version = "=31.0.1", default-features = false }
 # The shader translator of `wgpu`, at its version: `ferroui-build` translates the WGSL of the runtime
 # shader effects to GLSL ES 3.0 for WebGL2 at build time (its features `wgsl-in` and `glsl-out`).
 naga = { version = "=30.0.1", default-features = false }
@@ -779,6 +780,9 @@ panic = "abort"
 # string table when the indirect symbol count is odd, which ld and dyld on macOS 27 refuse.
 # Stripping of the cdylib is passed directly to the linker by src/FerroUI.CApi/build.rs.
 [profile.release.package.ferroui-capi]
+strip = "none"
+
+[profile.release.package.ferroui-host-capi]
 strip = "none"
 
 # `release` with unwinding, for a program that catches panics to carry on (a plug-in host, a tool
@@ -884,6 +888,9 @@ opt-level = "z"
 [profile.dist.package.ferroui-capi]
 strip = "none"
 
+[profile.dist.package.ferroui-host-capi]
+strip = "none"
+
 # Hybrid thin-LTO + LLVM IRPGO release profile (#2235, docs/binary-size.md, section 4.37):
 # inherits `release` (opt-level = 3, panic = "abort"), uses parallel thin LTO (`codegen-units = 16`)
 # for 3x-8x faster builds than `dist` fat LTO, strips symbols, and keeps cold theme/dialog/tooling
@@ -938,6 +945,9 @@ opt-level = "z"
 [profile.dist-pgo.package.ferroui-capi]
 strip = "none"
 
+[profile.dist-pgo.package.ferroui-host-capi]
+strip = "none"
+
 # The Ribbon gallery in the browser: a debug build keeps within Chromium's limit of the size of a
 # WebAssembly module without its debug information.
 [profile.dev.package.ferroribbon-browser]
@@ -984,6 +994,9 @@ opt-level = "s"
 opt-level = "s"
 
 [profile.browser.package.ferroui-compositor]
+opt-level = "s"
+
+[profile.browser.package.ferroui-host-capi]
 opt-level = "s"
 
 [profile.browser.package.ferroui-browser]
