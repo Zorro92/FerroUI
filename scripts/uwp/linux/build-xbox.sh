@@ -3,9 +3,11 @@
 # workflow xbox-uwp.yml. CI stays the final check; this script skips its clippy, import audit and
 # certification kit.
 #
-#   scripts/uwp/linux/build-xbox.sh --app catalog|renderers [--profile <cargo profile>] [--no-debug-server]
+#   scripts/uwp/linux/build-xbox.sh --app catalog|renderers [--renderer angle|progpu-rust|progpu|direct2d]
+#                                   [--profile <cargo profile>] [--no-debug-server]
 #
-# The profile defaults to xbox-test, as in CI. The output folder (printed at the end) holds the signed .msix and the <identity>.cer of its test
+# The profile defaults to xbox-test, as in CI. --renderer picks what the catalog draws with (default:
+# angle); every other one is a package of its own, so all four can be installed at once. The output folder (printed at the end) holds the signed .msix and the <identity>.cer of its test
 # certificate, the layout scripts/uwp/console/deploy-xbox.sh --app <app> <dir> takes.
 #
 # Environment (all optional):
@@ -30,26 +32,44 @@ set -euo pipefail
 
 fail() { printf 'build-xbox: %s\n' "$*" >&2; exit 1; }
 
+USAGE="Usage: $0 --app catalog|renderers [--renderer angle|progpu-rust|progpu|direct2d] [--profile <cargo profile>] [--no-debug-server]"
 APP=""
+RENDERER=angle
 PROFILE=xbox-test
 DEBUG_SERVER=true
 while (( $# )); do
   case "$1" in
     --app) APP="${2:-}"; shift 2 || fail "--app needs a value" ;;
+    --renderer) RENDERER="${2:-}"; shift 2 || fail "--renderer needs a value" ;;
     --no-debug-server) DEBUG_SERVER=false; shift ;;
     --profile) PROFILE="${2:-}"; shift 2 || fail "--profile needs a value" ;;
-    *) fail "Usage: $0 --app catalog|renderers [--profile <cargo profile>] [--no-debug-server]" ;;
+    *) fail "$USAGE" ;;
   esac
 done
 case "$APP" in
   catalog) SLUG=control-catalog-xbox; SAMPLE=ControlCatalog.Xbox; LOGOS=catalog ;;
   renderers) SLUG=xbox-renderer-probe; SAMPLE=XboxRendererProbe; LOGOS=controller ;;
-  *) fail "Usage: $0 --app catalog|renderers [--profile <cargo profile>] [--no-debug-server]" ;;
+  *) fail "$USAGE" ;;
 esac
 [[ -n "$PROFILE" ]] || fail "--profile needs a value"
+# What the name of the package and its title on the console end in.
+NAME_SUFFIX=.Local
+TITLE_SUFFIX=" (local)"
+VARIANT="$SLUG"
 CARGO_FEATURES=()
+if [[ "$RENDERER" != angle ]]; then
+  [[ "$APP" == catalog ]] || fail "--renderer is for --app catalog"
+  case "$RENDERER" in
+    progpu-rust) NAME_SUFFIX+=.ProGpuRust; TITLE_SUFFIX=" (local, ProGPU Rust)" ;;
+    progpu) NAME_SUFFIX+=.ProGpuCpp; TITLE_SUFFIX=" (local, ProGPU C++)" ;;
+    direct2d) NAME_SUFFIX+=.Direct2D; TITLE_SUFFIX=" (local, Direct2D)" ;;
+    *) fail "$USAGE" ;;
+  esac
+  VARIANT="$SLUG-$RENDERER"
+  CARGO_FEATURES=(--no-default-features --features "$RENDERER")
+fi
 if [[ "$APP" == catalog && "$PROFILE" == xbox-test && "$DEBUG_SERVER" == true ]]; then
-  CARGO_FEATURES=(--features debug-server)
+  CARGO_FEATURES+=(--features debug-server)
 else
   DEBUG_SERVER=false
 fi
@@ -129,7 +149,7 @@ SKIA_BINARIES_URL="file://$SKIA_DIR/skia-binaries-{key}.tar.gz"
 # second pass that knows the target only from these arguments.
 BINDGEN_ARGS="--target=$TARGET -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -I$XWIN/xwin/crt/include"
 for folder in ucrt um shared winrt; do BINDGEN_ARGS+=" -I$XWIN/xwin/sdk/include/$folder"; done
-step "Building $SLUG ($PROFILE, $TARGET)"
+step "Building $VARIANT ($PROFILE, $TARGET)"
 (
   cd "$ROOT"
   env \
@@ -159,7 +179,8 @@ EXE="$BUILD/target/$TARGET/$PROFILE_DIR/$SLUG.exe"
 # As in CI: the executable (ANGLE, HarfBuzz and Skia are linked statically), the logos, and the manifest
 # with a version stamped in.
 #
-# A local build is its own package: identity <Name>.Local and display name "<name> (local)", so it
+# A local build is its own package: identity <Name>.Local and display name "<name> (local)", with the
+# renderer in both when it is not ANGLE, so it
 # installs next to the CI build of the same sample instead of over it, and neither blocks the other's
 # updates (deploy-xbox.sh never uninstalls). Version 0.2.<days since 2026-01-01>.<minute of the day,
 # UTC>: every field stays below 65536 (until the year 2205) and it rises with every build a minute or
@@ -169,29 +190,29 @@ NOW="$(date -u +%s)"
 DAYS=$(( (NOW - 1767225600) / 86400 ))
 MINUTE=$(( (NOW % 86400) / 60 ))
 VERSION="0.2.$DAYS.$MINUTE"
-PKG="$BUILD/package/$SLUG"
+PKG="$BUILD/package/$VARIANT"
 LAYOUT="$PKG/layout"
-OUT="$BUILD/out/$SLUG"
+OUT="$BUILD/out/$VARIANT"
 rm -rf -- "$LAYOUT" "$OUT"
 mkdir -p "$LAYOUT" "$OUT"
 cp "$EXE" "$LAYOUT/"
 python3 -I "$ROOT/scripts/uwp/make-logos.py" "$LAYOUT/Assets" "$LOGOS"
-read -r IDENTITY PUBLISHER < <(python3 -I - "$ROOT/samples/$SAMPLE/AppxManifest.xml" "$LAYOUT/AppxManifest.xml" "$VERSION" "$DEBUG_SERVER" <<'PY'
+read -r IDENTITY PUBLISHER < <(python3 -I - "$ROOT/samples/$SAMPLE/AppxManifest.xml" "$LAYOUT/AppxManifest.xml" "$VERSION" "$DEBUG_SERVER" "$NAME_SUFFIX" "$TITLE_SUFFIX" <<'PY'
 import re
 import sys
 import xml.etree.ElementTree as ET
 
-source, target, version, debug_server = sys.argv[1:]
+source, target, version, debug_server, name_suffix, title_suffix = sys.argv[1:]
 text = open(source, encoding="utf-8").read()
 # Keep the source markup outside the identity, display names and optional test capabilities.
 text, count = re.subn(r'(<Identity\b[^>]*?\bVersion=")[^"]*(")', lambda m: m.group(1) + version + m.group(2), text, count=1)
 if count != 1:
     sys.exit("no <Identity Version=...> in " + source)
-text, count = re.subn(r'(<Identity\b[^>]*?\bName=")([^"]*)(")', lambda m: m.group(1) + m.group(2) + ".Local" + m.group(3), text, count=1)
+text, count = re.subn(r'(<Identity\b[^>]*?\bName=")([^"]*)(")', lambda m: m.group(1) + m.group(2) + name_suffix + m.group(3), text, count=1)
 if count != 1:
     sys.exit("no <Identity Name=...> in " + source)
-text = re.sub(r'(<DisplayName>)([^<]*)(</DisplayName>)', lambda m: m.group(1) + m.group(2) + " (local)" + m.group(3), text, count=1)
-text = re.sub(r'(<uap:VisualElements\b[^>]*?\bDisplayName=")([^"]*)(")', lambda m: m.group(1) + m.group(2) + " (local)" + m.group(3), text, count=1)
+text = re.sub(r'(<DisplayName>)([^<]*)(</DisplayName>)', lambda m: m.group(1) + m.group(2) + title_suffix + m.group(3), text, count=1)
+text = re.sub(r'(<uap:VisualElements\b[^>]*?\bDisplayName=")([^"]*)(")', lambda m: m.group(1) + m.group(2) + title_suffix + m.group(3), text, count=1)
 if debug_server == "true":
     text = text.replace('IgnorableNamespaces="uap"', '''xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
   IgnorableNamespaces="uap rescap"''', 1)
