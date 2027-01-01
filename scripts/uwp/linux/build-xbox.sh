@@ -20,8 +20,9 @@
 #   MSIX_TOOLS_DIR           folder with msix-build/bin/makemsix (+ msix-build/lib/libmsix.so) and
 #                            osslsigncode-build/osslsigncode; MAKEMSIX and OSSLSIGNCODE name the
 #                            programs directly instead (default: found on PATH)
-#   FERROUI_XWIN_IMAGE       podman image of scripts/uwp/linux/Containerfile (default:
-#                            localhost/ferroui-xwin:2, built on first use)
+#   FERROUI_XWIN_TOOLS       folder with clang-cl, lld-link, libclang, CMake, Ninja and cargo-xwin, made
+#                            by scripts/uwp/linux/install-tools.sh (default: ~/.cache/ferroui-xwin-tools,
+#                            filled on first use)
 #   FERROUI_REPO             <owner>/<name> on GitHub that has the Skia artifact (default: origin)
 #   SKIA_RUN_ID              the workflow run to take the Skia archive from (default: the newest
 #                            one that has the artifact skia-binaries-x86_64-pc-windows-msvc-static)
@@ -59,12 +60,11 @@ ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 TARGET=x86_64-pc-windows-msvc
 BUILD="${FERROUI_LOCAL_BUILD_DIR:-$ROOT/target/xbox-local}"
 XWIN="${XWIN_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/cargo-xwin}"
-IMAGE="${FERROUI_XWIN_IMAGE:-localhost/ferroui-xwin:2}"
-CARGO_DIR="${CARGO_HOME:-$HOME/.cargo}"
-RUSTUP_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
-mkdir -p "$BUILD" "$XWIN"
+TOOLS="${FERROUI_XWIN_TOOLS:-${XDG_CACHE_HOME:-$HOME/.cache}/ferroui-xwin-tools}"
+mkdir -p "$BUILD" "$XWIN" "$TOOLS"
 BUILD="$(cd "$BUILD" && pwd)"
 XWIN="$(cd "$XWIN" && pwd)"
+TOOLS="$(cd "$TOOLS" && pwd)"
 
 MAKEMSIX="${MAKEMSIX:-}"
 OSSLSIGNCODE="${OSSLSIGNCODE:-}"
@@ -75,18 +75,16 @@ if [[ -n "${MSIX_TOOLS_DIR:-}" ]]; then
 fi
 MAKEMSIX="${MAKEMSIX:-makemsix}"
 OSSLSIGNCODE="${OSSLSIGNCODE:-osslsigncode}"
-for tool in "$MAKEMSIX" "$OSSLSIGNCODE" podman gh openssl python3 unzip; do
+for tool in "$MAKEMSIX" "$OSSLSIGNCODE" cargo gh openssl python3 unzip; do
   command -v "$tool" >/dev/null || fail "$tool was not found (see the environment at the top of $0)"
 done
 
 START=$SECONDS
 step() { printf '\n== %s (%ss)\n' "$*" "$((SECONDS - START))"; }
 
-# --- The build image -------------------------------------------------------------------------------
-if ! podman image exists "$IMAGE"; then
-  step "Building the image $IMAGE"
-  podman build -t "$IMAGE" -f "$ROOT/scripts/uwp/linux/Containerfile" "$ROOT/scripts/uwp/linux"
-fi
+# --- The build tools -------------------------------------------------------------------------------
+step "Checking the build tools"
+"$ROOT/scripts/uwp/linux/install-tools.sh" "$TOOLS"
 
 # --- Skia with the static C runtime ------------------------------------------------------------------
 # CI compiles it once (no published binary has /MT) and uploads the archive as an artifact; the key of
@@ -118,9 +116,9 @@ SKIA_BINARIES_URL="file://$SKIA_DIR/skia-binaries-{key}.tar.gz"
 
 # --- Build -----------------------------------------------------------------------------------------
 # Same flags as CI: the static C runtime for the target only (build scripts keep theirs), line tables
-# for the profile. The container has clang-cl, lld-link, llvm-lib and libclang; cargo-xwin sets the include and
-# library paths of the xwin CRT/SDK. The host's sccache wrapper and mold link flag are not in the
-# image, so both are turned off for the run. Every path is mounted at its host path.
+# for the profile. cargo-xwin sets the include and library paths of the xwin CRT/SDK. The settings of
+# this machine for Cargo stay in force (a compiler cache, the linker of build scripts, the number of
+# jobs: CARGO_BUILD_JOBS lowers the memory the build takes).
 # The build script of the ProGPU native engine calls CMake itself, so it gets the toolchain file
 # cargo-xwin writes through CMake's own environment variable, and the full path of the compiler (CMake
 # reads a bare name on its command line as a file of the source folder); its WebGPU header is kept with
@@ -132,43 +130,25 @@ SKIA_BINARIES_URL="file://$SKIA_DIR/skia-binaries-{key}.tar.gz"
 BINDGEN_ARGS="--target=$TARGET -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -I$XWIN/xwin/crt/include"
 for folder in ucrt um shared winrt; do BINDGEN_ARGS+=" -I$XWIN/xwin/sdk/include/$folder"; done
 step "Building $SLUG ($PROFILE, $TARGET)"
-# A killed or interrupted script must not leave the build running: stopping the podman client does not
-# stop the container, so it gets a name and is stopped on exit.
-CONTAINER="ferroui-xbox-build-$$"
-# Parts of the cargo and rustup homes may be symlinks to another disk (registry, toolchains); their
-# targets are mounted at their own paths so the links resolve inside the container too.
-LINKED_MOUNTS=()
-for link in "$CARGO_DIR"/* "$RUSTUP_DIR"/*; do
-  if [[ -L "$link" ]]; then
-    target="$(readlink -f "$link")"
-    LINKED_MOUNTS+=(-v "$target:$target")
-  fi
-done
-trap 'podman stop -i -t 5 "$CONTAINER" >/dev/null 2>&1 || true' EXIT
-trap 'exit 130' INT TERM HUP
-podman run --rm --name "$CONTAINER" --security-opt label=disable \
-  -v "$ROOT:$ROOT" -v "$BUILD:$BUILD" -v "$XWIN:$XWIN" \
-  -v "$CARGO_DIR:$CARGO_DIR" -v "$RUSTUP_DIR:$RUSTUP_DIR" "${LINKED_MOUNTS[@]}" \
-  -w "$ROOT" \
-  -e CARGO_HOME="$CARGO_DIR" -e RUSTUP_HOME="$RUSTUP_DIR" \
-  -e PATH="$CARGO_DIR/bin:/usr/local/bin:/usr/bin" \
-  -e CARGO_TARGET_DIR="$BUILD/target" \
-  -e XWIN_CACHE_DIR="$XWIN" \
-  -e XWIN_VERSION="${XWIN_VERSION:-18}" \
-  -e XWIN_ACCEPT_LICENSE=1 \
-  -e RUSTC_WRAPPER= \
-  -e CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS= \
-  -e CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static" \
-  -e FERROUI_PDFIUM_DOWNLOAD=0 \
-  -e CMAKE_TOOLCHAIN_FILE="$XWIN/cmake/clang-cl/$TARGET-toolchain.cmake" \
-  -e PROGPU_NATIVE_CXX_COMPILER=/usr/bin/clang-cl \
-  -e PROGPU_NATIVE_CACHE="$BUILD/progpu-native" \
-  -e "BINDGEN_EXTRA_CLANG_ARGS_$TARGET=$BINDGEN_ARGS" \
-  -e "CARGO_PROFILE_${PROFILE_ENV}_DEBUG=line-tables-only" \
-  -e CARGO_TERM_COLOR="${CARGO_TERM_COLOR:-auto}" \
-  -e SKIA_BINARIES_URL="$SKIA_BINARIES_URL" \
-  "$IMAGE" \
-  cargo xwin build --locked --profile "$PROFILE" --target "$TARGET" -p "$SLUG" "${CARGO_FEATURES[@]}"
+(
+  cd "$ROOT"
+  env \
+    PATH="$TOOLS/bin:$PATH" \
+    LIBCLANG_PATH="$TOOLS/llvm/lib" \
+    CARGO_TARGET_DIR="$BUILD/target" \
+    XWIN_CACHE_DIR="$XWIN" \
+    XWIN_VERSION="${XWIN_VERSION:-18}" \
+    XWIN_ACCEPT_LICENSE=1 \
+    CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static" \
+    FERROUI_PDFIUM_DOWNLOAD=0 \
+    CMAKE_TOOLCHAIN_FILE="$XWIN/cmake/clang-cl/$TARGET-toolchain.cmake" \
+    PROGPU_NATIVE_CXX_COMPILER="$TOOLS/llvm/bin/clang-cl" \
+    PROGPU_NATIVE_CACHE="$BUILD/progpu-native" \
+    "BINDGEN_EXTRA_CLANG_ARGS_$TARGET=$BINDGEN_ARGS" \
+    "CARGO_PROFILE_${PROFILE_ENV}_DEBUG=line-tables-only" \
+    SKIA_BINARIES_URL="$SKIA_BINARIES_URL" \
+    cargo-xwin xwin build --locked --profile "$PROFILE" --target "$TARGET" -p "$SLUG" "${CARGO_FEATURES[@]}"
+)
 
 PROFILE_DIR="$PROFILE"
 [[ "$PROFILE" == dev ]] && PROFILE_DIR=debug
