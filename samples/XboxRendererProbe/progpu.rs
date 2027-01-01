@@ -57,10 +57,10 @@ fn lap(values: &mut Value, name: &str, start: Instant) {
     values["elapsed_ms"][name] = json!(start.elapsed().as_secs_f64() * 1000.0);
 }
 
-/// Draws the picture with one of the crates, which have the same types. The two closures are where
-/// the device differs: rendering a scene to a target of a size, and reading the target.
+/// Draws the picture with one of the crates, which have the same types. `$render` is where the
+/// device differs: [`render_rust`] or [`render_native`].
 macro_rules! draw_picture {
-    ($library:ident, $stage:expr, $values:expr, $render_and_read:expr) => {{
+    ($library:ident, $render:path, $stage:expr, $values:expr) => {{
         use $library::{
             ProGpuDevice, ProGpuDrawingContext, ProGpuEngine, ProGpuFontManager, ProGpuGlyphRun,
             ProGpuTextShaper, SceneBuilder, TargetFormat,
@@ -136,8 +136,7 @@ macro_rules! draw_picture {
                 .update_scene(&stream)
                 .map_err(|error| Failure::new(format!("ProGpuEngine::update_scene: {error}")))?;
             stage.step("ProGpuEngine::render_scene");
-            #[allow(clippy::redundant_closure_call)]
-            let bytes: Vec<u8> = ($render_and_read)(&engine, &scene)
+            let bytes = $render(&engine, &scene, PICTURE)
                 .map_err(|error| Failure::new(format!("ProGpuEngine::render_scene: {error}")))?;
             lap(values, frame, begin);
             if frame == "first_frame" {
@@ -153,68 +152,87 @@ macro_rules! draw_picture {
     }};
 }
 
-/// The shaders this console compiled itself and kept for the next start: those that are not in the
-/// table the Rust backend is built with.
-fn shaders_compiled_here() -> Option<usize> {
-    let folder = ferroui_uwp::local_cache()?
-        .join("ferroui")
-        .join("dxbc-cache");
-    Some(std::fs::read_dir(folder).map_or(0, |files| {
-        files
-            .flatten()
-            .filter(|file| file.path().extension().is_some_and(|kind| kind == "dxbc"))
-            .count()
-    }))
+/// Renders a built scene to a new target of `size` and reads its RGBA rows.
+pub fn render_rust(
+    engine: &ferroui_progpu_rust::ProGpuEngine,
+    scene: &ferroui_progpu_rust::SceneBuilder,
+    (width, height): (u32, u32),
+) -> std::result::Result<Vec<u8>, String> {
+    let device = engine.device();
+    let (texture, view) = device.create_target(width, height);
+    let (id, generation) = (scene.scene_id(), scene.generation());
+    engine.render_scene(id, generation, &view, Some(&texture), width, height, false)?;
+    Ok(device.read_rgba8(&texture, width, height))
+}
+
+/// As [`render_rust`], with the C++ engine.
+pub fn render_native(
+    engine: &ferroui_progpu::ProGpuEngine,
+    scene: &ferroui_progpu::SceneBuilder,
+    (width, height): (u32, u32),
+) -> std::result::Result<Vec<u8>, String> {
+    let device = engine.device();
+    let (texture, view) = device.create_target(width, height);
+    let (id, generation) = (scene.scene_id(), scene.generation());
+    let pixels = engine
+        .render_scene(id, generation, view, width, height, false)
+        .map(|_| device.read_rgba8(texture, width, height));
+    // SAFETY: the target made above on this device, which is not used again.
+    unsafe { device.release_texture(texture, view) };
+    pixels
+}
+
+/// Where the shaders of a process came from so far, by the counters of one of the crates.
+macro_rules! shader_counts {
+    ($library:ident) => {{
+        let counts = $library::dxbc_cache_stats();
+        [
+            ("from_table", counts.aot_hits),
+            ("from_disk", counts.disk_hits),
+            ("compiled", counts.fxc_compiles),
+            ("translated", counts.naga_translations),
+            ("fallbacks", counts.wgsl_fallbacks),
+            ("compile_ms", counts.fxc_nanoseconds / 1_000_000),
+        ]
+    }};
+}
+
+type ShaderCounts = [(&'static str, u64); 6];
+
+/// Runs `draw` and adds to its measurements what the shader counters went up by.
+fn counting_shaders(
+    counts: fn() -> ShaderCounts,
+    values: &mut Value,
+    draw: impl FnOnce(&mut Value) -> Result,
+) -> Result {
+    let before = counts();
+    let result = draw(values);
+    for ((name, after), (_, before)) in counts().into_iter().zip(before) {
+        values["shaders"][name] = json!(after - before);
+    }
+    result
+}
+
+/// [`counting_shaders`] for ProGPU in Rust.
+pub fn counting_rust(values: &mut Value, draw: impl FnOnce(&mut Value) -> Result) -> Result {
+    counting_shaders(|| shader_counts!(ferroui_progpu_rust), values, draw)
+}
+
+/// [`counting_shaders`] for ProGPU in C++.
+pub fn counting_native(values: &mut Value, draw: impl FnOnce(&mut Value) -> Result) -> Result {
+    counting_shaders(|| shader_counts!(ferroui_progpu), values, draw)
 }
 
 /// ProGPU in Rust over wgpu 31.
 pub fn run_rust(stage: &Stage, values: &mut Value) -> Result {
-    values["shaders_compiled_here"]["before"] = json!(shaders_compiled_here());
-    let result = draw_rust(stage, values);
-    values["shaders_compiled_here"]["after"] = json!(shaders_compiled_here());
-    result
-}
-
-fn draw_rust(stage: &Stage, values: &mut Value) -> Result {
-    draw_picture!(
-        ferroui_progpu_rust,
-        stage,
-        values,
-        |engine: &ProGpuEngine, scene: &SceneBuilder| {
-            let device = engine.device();
-            let (texture, view) = device.create_target(PICTURE.0, PICTURE.1);
-            let (id, generation) = (scene.scene_id(), scene.generation());
-            engine
-                .render_scene(
-                    id,
-                    generation,
-                    &view,
-                    Some(&texture),
-                    PICTURE.0,
-                    PICTURE.1,
-                    false,
-                )
-                .map(|_| device.read_rgba8(&texture, PICTURE.0, PICTURE.1))
-        }
-    )
+    counting_rust(values, |values| {
+        draw_picture!(ferroui_progpu_rust, render_rust, stage, values)
+    })
 }
 
 /// ProGPU in C++ over wgpu-native.
 pub fn run_native(stage: &Stage, values: &mut Value) -> Result {
-    draw_picture!(
-        ferroui_progpu,
-        stage,
-        values,
-        |engine: &ProGpuEngine, scene: &SceneBuilder| {
-            let device = engine.device();
-            let (texture, view) = device.create_target(PICTURE.0, PICTURE.1);
-            let (id, generation) = (scene.scene_id(), scene.generation());
-            let pixels = engine
-                .render_scene(id, generation, view, PICTURE.0, PICTURE.1, false)
-                .map(|_| device.read_rgba8(texture, PICTURE.0, PICTURE.1));
-            // SAFETY: the target made above on this device, which is not used again.
-            unsafe { device.release_texture(texture, view) };
-            pixels
-        }
-    )
+    counting_native(values, |values| {
+        draw_picture!(ferroui_progpu, render_native, stage, values)
+    })
 }

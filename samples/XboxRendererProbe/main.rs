@@ -28,6 +28,8 @@ mod pixels;
 mod probe;
 #[cfg(windows)]
 mod progpu;
+#[cfg(windows)]
+mod progpu_shapes;
 #[cfg(any(windows, test))]
 mod results;
 #[cfg(windows)]

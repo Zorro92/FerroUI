@@ -4,7 +4,7 @@
 use crate::pixels::Pixels;
 use crate::results::Result;
 use crate::stage::{Stage, Window};
-use crate::{angle, d3d11, d3d12, direct2d, progpu, shader_compiler, wgpu_dx12};
+use crate::{angle, d3d11, d3d12, direct2d, progpu, progpu_shapes, shader_compiler, wgpu_dx12};
 use serde_json::{json, Value};
 
 #[link(name = "user32")]
@@ -139,6 +139,28 @@ fn progpu_native_draws() {
 }
 
 /// Skia on the processor draws what the check of the picture looks for.
+#[test]
+#[ignore = "needs a graphics driver"]
+fn progpu_rust_draws_every_shape() {
+    for &shape in progpu_shapes::SHAPES {
+        run(shape, |stage, values| {
+            progpu_shapes::run_rust(shape, stage, values)
+        })
+        .expect(shape);
+    }
+}
+
+#[test]
+#[ignore = "needs a graphics driver"]
+fn progpu_native_draws_every_shape() {
+    for &shape in progpu_shapes::SHAPES {
+        run(shape, |stage, values| {
+            progpu_shapes::run_native(shape, stage, values)
+        })
+        .expect(shape);
+    }
+}
+
 #[test]
 fn skia_draws_the_picture_the_check_expects() {
     let picture = crate::pixels::Picture::gradient(SIZE.0, SIZE.1, true);

@@ -6,8 +6,8 @@ use crate::results::{Failure, Result};
 use crate::stage::{Stage, Window, FRAMES};
 use crate::status_screen::{StatusScreen, ALL_ENDED, A_CASE_CRASHED};
 use crate::{
-    angle, d3d11, d3d12, direct2d, log_capture, progpu, shader_compiler, system, watchdog,
-    wgpu_dx12,
+    angle, d3d11, d3d12, direct2d, log_capture, progpu, progpu_shapes, shader_compiler, system,
+    watchdog, wgpu_dx12,
 };
 use ferroui_microcom::HResult;
 use ferroui_uwp::{app_memory_usage, local_state, log_info, trim_graphics_device, RawWindow};
@@ -91,6 +91,18 @@ pub fn cases() -> Vec<Case> {
         json!({"target": "offscreen"}),
         progpu::run_native,
     ));
+    for &shape in progpu_shapes::SHAPES {
+        cases.push(case(
+            "progpu_shape",
+            json!({"engine": "rust", "shape": shape}),
+            move |stage, values| progpu_shapes::run_rust(shape, stage, values),
+        ));
+        cases.push(case(
+            "progpu_shape",
+            json!({"engine": "native", "shape": shape}),
+            move |stage, values| progpu_shapes::run_native(shape, stage, values),
+        ));
+    }
     cases.push(case(
         "direct_composition",
         json!({}),
