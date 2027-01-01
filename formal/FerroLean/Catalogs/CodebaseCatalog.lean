@@ -69,7 +69,7 @@ private def fcbChunk1 : List CodebaseUnit := [
 ]
 
 private def fcbChunk2 : List CodebaseUnit := [
-  ⟨"src/FerroUI.Automation", .designerAndDevTools, 30, "FerroLean.Src.FerroUIAutomation.W3cWebDriverErrors.w3c_error_code_count_exact"⟩,
+  ⟨"src/FerroUI.Automation", .designerAndDevTools, 32, "FerroLean.Src.FerroUIAutomation.W3cWebDriverErrors.w3c_error_code_count_exact"⟩,
   ⟨"src/FerroUI.Base", .coreFramework, 1021, "FerroLean.Src.FerroUIBase.PropertyStorePart01.init_well_formed"⟩,
   ⟨"src/FerroUI.Build.Scan", .coreFramework, 56, "FerroLean.Src.FerroUIBuildScan.Root.build_scan_names_collide_refl_symm"⟩,
   ⟨"src/FerroUI.Build.Tasks", .coreFramework, 19, "FerroLean.Src.FerroUIBuildTasks.Root.build_tasks_deterministic_ids_distinct_mod_u32"⟩,
@@ -135,7 +135,7 @@ private def fcbChunk5 : List CodebaseUnit := [
   ⟨"src/FerroUI.Fonts.Inter", .textAndEdit, 5, "FerroLean.Src.FerroUIFontsInter.Root.fonts_inter_face_subset_and_counts"⟩,
   ⟨"src/FerroUI.Fonts.Web", .textAndEdit, 20, "FerroLean.Src.FerroUIFontsWeb.Root.fonts_web_stream_read_bounds_and_conservation"⟩,
   ⟨"src/FerroUI.Fonts.Web.Core", .textAndEdit, 38, "FerroLean.Src.FerroUIFontsWebCore.Root.checked_add_u32_no_wrap"⟩,
-  ⟨"src/FerroUI.FreeDesktop", .platformOs, 77, "FerroLean.Src.FerroUIFreeDesktop.RootPart01.freedesktop_relative_to_preserves_size"⟩,
+  ⟨"src/FerroUI.FreeDesktop", .platformOs, 78, "FerroLean.Src.FerroUIFreeDesktop.RootPart01.freedesktop_relative_to_preserves_size"⟩,
   ⟨"src/FerroUI.Gaming.Bevy", .coreFramework, 3, "FerroLean.Src.FerroUIGamingBevy.Root.gaming_bevy_plugin_hdr_and_schedule_sound"⟩,
   ⟨"src/FerroUI.Gaming.Console", .coreFramework, 3, "FerroLean.Src.FerroUIGamingConsole.Root.gaming_console_safe_area_and_xag_bounds"⟩,
   ⟨"src/FerroUI.Gaming.Handheld", .coreFramework, 2, "FerroLean.Src.FerroUIGamingHandheld.Root.gaming_handheld_profile_and_idle_governor_sound"⟩,
