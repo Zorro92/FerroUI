@@ -65,6 +65,7 @@ mod imp {
         SharedBitmapImpl,
     };
     use ferroui_base::reactive::{Disposable, IDisposable, Subscription};
+    use ferroui_base::rendering::composition::Compositor;
     use ferroui_base::rendering::{IRenderLoop, IRenderTimer, RenderLoop, UiThreadRenderTimer};
     use ferroui_base::threading::{CancellationToken, Dispatcher, DispatcherPriority};
     use ferroui_base::utilities::HandlerList;
@@ -236,7 +237,7 @@ mod imp {
         let keyboard_device: Rc<dyn IKeyboardDevice> = KeyboardDevice::new();
         let platform_settings: Rc<dyn IPlatformSettings> = Rc::new(DefaultPlatformSettings::new());
         let locator = FerroLocator::current_mutable();
-        if let Some(graphics) = graphics {
+        if let Some(graphics) = graphics.clone() {
             locator
                 .bind::<Arc<dyn IPlatformGraphics>>()
                 .to_constant(Rc::new(graphics));
@@ -262,6 +263,12 @@ mod imp {
                 "Alt",
                 "Shift",
             )));
+
+        // `SwapChainTopLevelImpl` has no compositor of its own: the presentation source of the
+        // window takes this one from the locator, as on the other platforms. It renders on the
+        // render loop bound above.
+        ferroui_base::ensure_platform_core_hooks();
+        locator.bind_to_self(Compositor::new(graphics, false));
     }
 
     /// Creates the top-level of the view over the surface of the window: the
